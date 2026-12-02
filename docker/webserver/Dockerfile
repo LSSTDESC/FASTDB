@@ -109,12 +109,14 @@ RUN source /venv/bin/activate && \
        "hats==0.11.0" \
        "healpy>=1.20.0,<2.0.0" \
        "lsdb>=0.11.0,<1.0.0" \
+       "minio==7.2.20" \
        "nested-pandas>=0.7.1,<0.8.0" \
        "numpy>=2.5.1,<3.0.0" \
        "pandas>=3.0.5,<4.0.0" \
        "psycopg>=3.3.4,<4.0.0" \
        "pycryptodome>=3.23.0,<4.0.0" \
        "pymongo>=4.17.0,<5.0.0" \
+       "minio>=7.2.0,<8.0.0" \
        "pytest==9.1.1,<10.0.0" \
        "pytest-timestamper==0.0.10" \
        "python-dateutil==2.9.0.post0" \

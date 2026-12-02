@@ -47,7 +47,7 @@ jobs:
 
       - name: pull images
         run: |
-          docker compose pull kafka-server postgres mongodb mailhog queryrunner shell webap
+          docker compose pull kafka-server postgres postgres-standby mongodb mailhog queryrunner shell webap
 
       - name: unpack test data
         run: |
@@ -57,3 +57,9 @@ jobs:
       - name: run test
         run: |
           docker compose run runtests
+
+      - name: Show container logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color postgres minio-site1 minio-site2 create-buckets init-certs
