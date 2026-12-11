@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastdb-bench"
+version = "0.1.0"
+description = "Benchmark alert ingestion on a FASTDB installation"
+readme = "README.md"
+requires-python = ">=3.9"
+
+[project.scripts]
+fastdb-bench = "fastdb_bench:main"
+
+[tool.setuptools]
+py-modules = ["fastdb_bench"]
