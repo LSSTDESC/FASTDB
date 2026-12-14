@@ -1,8 +1,6 @@
 # FASTDB benchmarking
 
-`fastdb-bench` is a terminal command for benchmarking alert ingestion on an existing non-production FASTDB installation. One invocation will generate and publish LASS alerts, collect ingestion timings, and generate a report in the same run directory.
-
-This scaffold provides argument validation and help. A valid invocation currently prints a placeholder message and exits with status `1` before contacting FASTDB, starting LASS, or writing results.
+`fastdb-bench` publishes LASS alerts to an existing non-production FASTDB installation and saves the ingestion logs and run summary together. The plotting code will use this run directory when it is integrated.
 
 ## Install
 
@@ -21,10 +19,15 @@ The install creates the `fastdb-bench` command in the virtual environment. Activ
 
 ## Usage
 
+Run on the single-node FASTDB VM with Docker, Git, `lass`, and `kubectl` available. Use the kubeconfig of the account running the benchmark. The namespace must have a running LASS-compatible broker consumer and source importer.
+
+An administrator must opt in the namespace after verifying that its LASS broker, MongoDB, and PostgreSQL destinations are dedicated to testing. Keep other producers and consumers off the VM's LASS topic during the run, and start with no pending LASS traffic. A label enables benchmarking for that live namespace.
+
 ```sh
+kubectl --context default label namespace fastdb-arbutus fastdb-benchmark=enabled
 fastdb-bench --help
 fastdb-bench --alerts 100 \
-  --namespace fastdb-bench \
+  --namespace fastdb-arbutus \
   --timeout 1200 --output-dir benchmark-results
 ```
 
@@ -36,10 +39,14 @@ fastdb-bench --alerts 100 \
 | `--timeout` | Positive timeout in seconds. Defaults to 1200. |
 | `--output-dir` | Parent directory for run artifacts. Defaults to `benchmark-results` relative to the working directory. |
 
-## Planned run behavior
+## Run artifacts
 
-1. Verify that the live target and its ingestion destinations are approved for benchmarking before publishing alerts. Treat the checkout branch as an additional check.
-2. Generate and publish alerts using LASS, collect consumer and importer timings, and verify that the expected run-specific sources reach PostgreSQL.
-3. Save run metadata, raw logs, timing data, and the generated report together under the output directory.
+- `lass.log` contains LASS output for Avro schema 10 generation and publication.
+- `brokerconsumer-counts.log` contains the LASS count-log entries added during the run, including per-batch parse, wrangle, and store timings.
+- `brokerconsumer.log` contains container logs from the start of publishing.
+- `source-importer/` contains timestamped pod logs for importer jobs observed during the run.
+- `summary.json` records the target, images, schedule, producer duration as observed by the CLI, consumer count, importer job timestamps, and run status. Failed runs retain the artifacts captured before the error.
+
+A run succeeds after observing the requested number of messages in completed MongoDB store batches and capturing logs from a successful importer job created after the consumer drained. The existing CronJob schedule is used, so the timeout should allow for at least one additional importer cycle. These are log-based checks. Verification of individual source IDs in PostgreSQL and plot generation are pending. The importer logs can include other collections configured for that installation.
 
 See the [Helm LASS walkthrough](../helm/README.md#6-ingest-simulated-lass-alerts) for the existing manual ingestion process.
