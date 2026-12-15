@@ -56,6 +56,8 @@ def main(argv=None):
         except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError,
                 KeyError, StopIteration, yaml.YAMLError) as error:
             detail = str(error) or type(error).__name__
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                detail = f"{detail}\n{error.stderr.strip()}"
             benchmark.summary["error"] = detail
             print(f"fastdb-bench: {detail}", file=sys.stderr)
             exit_code = 1

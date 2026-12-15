@@ -1,6 +1,10 @@
 # Python cache
 **/__pycache__/**
 
+# Logs and benchmark output
+*.log
+benchmark-results/
+
 # Autoconf debris
 /autom4te.cache
 /config.log
