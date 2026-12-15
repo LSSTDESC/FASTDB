@@ -258,6 +258,8 @@ class Benchmark:
                 raise BenchmarkError("Another benchmark on this host is using LASS.") from None
             self.preflight()
             lass = ["lass", "-n", str(self.args.alerts), "--schemaversion", "10", "--avro"]
+            if self.args.batch_size is not None:
+                lass.extend(["-b", str(self.args.batch_size)])
             self.summary["producer_command"] = lass
             self.ingest(lass)
             self.summary["status"] = "completed"

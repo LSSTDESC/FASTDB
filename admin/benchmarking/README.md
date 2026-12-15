@@ -34,10 +34,18 @@ fastdb-bench --alerts 100 \
 | Option | Meaning |
 | --- | --- |
 | `--alerts` | Required positive number of alerts to generate. |
+| `--batch-size` | Optional number of alerts LASS generates before each publish. Must be positive and at most `--alerts`. By default, LASS generates all alerts before publishing. |
 | `--context` | Kubernetes context. Defaults to the context named `default`. |
 | `--namespace` | Required namespace of the FASTDB installation. |
 | `--timeout` | Positive timeout in seconds. Defaults to 1200. |
 | `--output-dir` | Parent directory for run artifacts. Defaults to `benchmark-results` relative to the working directory. |
+
+To publish 100,000 alerts in batches of 10,000 on local Kind:
+
+```sh
+fastdb-bench --alerts 100000 --batch-size 10000 \
+  --context kind-fastdb-local --namespace fastdb-local --timeout 7200
+```
 
 ## Run artifacts
 

@@ -30,11 +30,14 @@ def main(argv=None):
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--alerts", required=True, type=positive_int, help="number of alerts to generate")
+    parser.add_argument("--batch-size", type=positive_int, help="number of alerts LASS generates before each publish")
     parser.add_argument("--context", default="default", help="Kubernetes context for the FASTDB installation")
     parser.add_argument("--namespace", required=True, help="namespace of the FASTDB installation")
     parser.add_argument("--timeout", type=positive_int, default=1200, help="benchmark timeout in seconds")
     parser.add_argument("--output-dir", type=Path, default=Path("benchmark-results"), help="parent directory for run results")
     args = parser.parse_args(argv)
+    if args.batch_size is not None and args.batch_size > args.alerts:
+        parser.error("--batch-size must be at most --alerts")
 
     try:
         # Give each invocation its own directory so earlier results stay available.
