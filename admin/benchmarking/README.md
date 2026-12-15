@@ -50,6 +50,7 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 ## Run artifacts
 
 - `lass.log` contains LASS output for Avro schema 10 generation and publication.
+- `alert-manifest.jsonl` records one line per Kafka acknowledgement, with the run ID, source ID, object ID, topic, partition, and offset. It retains acknowledged deliveries if publishing stops partway through the run. It does not establish that those alerts were ingested.
 - `brokerconsumer-counts.log` contains the LASS count-log entries added during the run, including per-batch parse, wrangle, and store timings.
 - `brokerconsumer.log` contains container logs from the start of publishing.
 - `source-importer/` contains timestamped pod logs for importer jobs observed during the run.

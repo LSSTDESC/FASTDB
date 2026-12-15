@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -133,8 +134,14 @@ class Benchmark:
         self.consumer = pods[0]["metadata"]["name"]
 
         self.command("docker", "info", "--format", "{{.ServerVersion}}")
+        lass = shutil.which("lass")
+        require(lass, "The LASS executable must be on PATH.")
+        lass_python = Path(lass).resolve().with_name("python")
+        require(lass_python.is_file(), "Could not find Python alongside the LASS executable.")
+        publisher = Path(__file__).resolve().with_name("fastdb_bench_publish.py")
+        self.lass_command = [str(lass_python), str(publisher)]
         self.summary.update(
-            lass_version=self.command("lass", "--version").stdout.strip(),
+            lass_version=self.command(*self.lass_command, "--version").stdout.strip(),
             brokerconsumer_pod=self.consumer,
             brokerconsumer_image=next(c["image"] for c in pods[0]["spec"]["containers"]
                                       if c["name"] == "brokerconsumer"),
@@ -257,7 +264,8 @@ class Benchmark:
             except BlockingIOError:
                 raise BenchmarkError("Another benchmark on this host is using LASS.") from None
             self.preflight()
-            lass = ["lass", "-n", str(self.args.alerts), "--schemaversion", "10", "--avro"]
+            manifest = self.directory / "alert-manifest.jsonl"
+            lass = [*self.lass_command, str(self.args.alerts), str(manifest)]
             if self.args.batch_size is not None:
                 lass.extend(["-b", str(self.args.batch_size)])
             self.summary["producer_command"] = lass
@@ -266,6 +274,11 @@ class Benchmark:
 
     def save_summary(self):
         """Write the final status and timing metadata to the run directory."""
+        manifest = self.directory / "alert-manifest.jsonl"
+        if manifest.exists():
+            self.summary["alert_manifest"] = manifest.name
+            with manifest.open(encoding="utf-8") as entries:
+                self.summary["alerts_acknowledged"] = sum(line.endswith("\n") for line in entries)
         self.summary["finished_at"] = utc_now()
         self.summary["elapsed_seconds"] = round(time.monotonic() - self.start, 3)
         (self.directory / "summary.json").write_text(json.dumps(self.summary, indent=2) + "\n", encoding="utf-8")
