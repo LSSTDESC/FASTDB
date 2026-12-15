@@ -94,7 +94,7 @@ class Benchmark:
         broker = config.get("brokers", {}).get("lass", {})
         require(broker.get("server") in {"localhost:19092", "host.docker.internal:19092"}
                 and broker.get("topics") == ["lass-topic"]
-                and broker.get("schemaless") is True and broker.get("schema_in_key") is False
+                and broker.get("schemaless") is True and broker.get("schema_in_key", False) is False
                 and Path(broker.get("schemafile", "")).name == "lsst.v10_0.alert.avsc",
                 "The target must consume LASS v10.0 schemaless Avro from the VM's lass-topic.")
         collection = broker.get("mongodb_collection_base")
