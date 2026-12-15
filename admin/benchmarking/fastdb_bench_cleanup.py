@@ -9,11 +9,13 @@ import db
 
 
 def require(condition, message):
+    """Stop cleanup when the target or record ownership cannot be confirmed."""
     if not condition:
         raise RuntimeError(message)
 
 
 def batches(ids, field, **scope):
+    """Build bounded MongoDB queries for an exact list of IDs."""
     for start in range(0, len(ids), 5000):
         yield {field: {"$in": ids[start:start + 5000]}, **scope}
 
@@ -23,6 +25,7 @@ def timestamp(value):
 
 
 def clean(manifest, run_id, count, collection, processing_version, broker, started, drained):
+    """Validate the full run before deleting its records from either database."""
     require(db.dbhost == "postgres" and os.environ.get("MONGODB_HOST") == "mongodb",
             "Cleanup requires namespace-local databases.")
     rows = [json.loads(line) for line in manifest]
@@ -37,6 +40,7 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
     with db.MGCon() as mongo, db.DBCon() as pg:
         pg.execute_nofetch("SET LOCAL lock_timeout = '10s'")
         pg.execute_nofetch("SET LOCAL statement_timeout = '120s'")
+        # Keep PostgreSQL references stable between the checks and the deletes.
         pg.execute_nofetch("""LOCK TABLE base_procver_of_procver, base_processing_version, processing_version,
             diaobject, diaobject_position, diaobject_host_match, diaforcedsource,
             diasource, diasource_extra, diasource_brokerinfo IN SHARE ROW EXCLUSIVE MODE""")
@@ -68,6 +72,7 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
                     and not (doc.get("prv_diasourceid") or doc.get("prv_diaforcedsourceid"))
                     for doc in broker_docs),
                 "MongoDB broker records do not uniquely match the manifest and publish window.")
+        # The import checkpoint must be past these records so a later job skips them.
         watermark, _ = pg.execute("SELECT t FROM diasource_import_time WHERE collection=%(collection)s",
                                   {"collection": collection})
         require(watermark and watermark[0][0].replace(tzinfo=dt.timezone.utc) >=
@@ -105,6 +110,7 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
             WHERE diasourceid=ANY(%(sources)s) AND base_procver_id=%(version)s""", params)
         require(dict(pg_pairs) == pairs, "PostgreSQL source and object IDs do not match the manifest.")
 
+        # Delete dependent rows first. Shared root objects are outside this list.
         for table, field, ids, version in (
             ("diasource_brokerinfo", "diasourceid", sources, "diasource"),
             ("diasource_extra", "diasourceid", sources, "diasource"),
@@ -118,6 +124,7 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
         pg.commit()
         print(f"PostgreSQL committed deletion of {count} benchmark alerts and their scoped rows.", flush=True)
 
+        # MongoDB is a separate write step. Log committed work for recovery.
         for name, field, ids, scope in mongo_targets:
             target = mongo.collection(name)
             removed = sum(target.delete_many(query).deleted_count for query in batches(ids, field, **scope))

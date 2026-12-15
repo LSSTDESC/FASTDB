@@ -22,6 +22,51 @@ def positive_int(value):
     return number
 
 
+def error_message(error):
+    """Include subprocess stderr, which Python's exception message omits."""
+    detail = str(error) or type(error).__name__
+    if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+        return f"{detail}\n{error.stderr.strip()}"
+    return detail
+
+
+def run_and_report(benchmark):
+    """Collect ingestion logs, then plot whatever was captured."""
+    exit_code = 0
+    try:
+        benchmark.run()
+    except KeyboardInterrupt:
+        benchmark.summary.update(status="interrupted", error="Interrupted by user.")
+        return 130
+    except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError,
+            KeyError, StopIteration, yaml.YAMLError) as error:
+        detail = error_message(error)
+        benchmark.summary["error"] = detail
+        print(f"fastdb-bench: {detail}", file=sys.stderr)
+        exit_code = 1
+
+    # A failure during ingestion can still leave enough logs for a useful report.
+    if not (benchmark.directory / "source-importer").exists():
+        return exit_code
+    try:
+        from performancestats import plot_run
+
+        report = plot_run(benchmark.directory, benchmark.summary.get("lass_collection"))
+        benchmark.summary.update(report)
+        if report["report_status"] == "unavailable":
+            print(f"fastdb-bench: {report['report_reason']}", file=sys.stderr)
+            return 1
+    except KeyboardInterrupt:
+        benchmark.summary["report_status"] = "interrupted"
+        return 130
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        detail = error_message(error)
+        benchmark.summary.update(report_status="failed", report_error=detail)
+        print(f"fastdb-bench: could not generate timing plots: {detail}", file=sys.stderr)
+        return 1
+    return exit_code
+
+
 def main(argv=None):
     """Run the benchmark and return the process exit status."""
     parser = argparse.ArgumentParser(
@@ -49,39 +94,11 @@ def main(argv=None):
         benchmark = Benchmark(args, directory)
 
         print(f"Run artifacts: {directory}", flush=True)
-        exit_code = 0
         try:
-            benchmark.run()
-        except KeyboardInterrupt:
-            benchmark.summary.update(status="interrupted", error="Interrupted by user.")
-            exit_code = 130
-        except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError,
-                KeyError, StopIteration, yaml.YAMLError) as error:
-            detail = str(error) or type(error).__name__
-            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-                detail = f"{detail}\n{error.stderr.strip()}"
-            benchmark.summary["error"] = detail
-            print(f"fastdb-bench: {detail}", file=sys.stderr)
-            exit_code = 1
+            exit_code = run_and_report(benchmark)
         finally:
-            try:
-                if (directory / "source-importer").exists() and exit_code != 130:
-                    from performancestats import plot_run
+            benchmark.save_summary()
 
-                    benchmark.summary.update(plot_run(directory, benchmark.summary.get("lass_collection")))
-                    if benchmark.summary["report_status"] == "unavailable":
-                        print(f"fastdb-bench: {benchmark.summary['report_reason']}", file=sys.stderr)
-                        exit_code = 1
-            except KeyboardInterrupt:
-                benchmark.summary["report_status"] = "interrupted"
-                exit_code = 130
-            except (ImportError, OSError, RuntimeError, ValueError) as error:
-                detail = str(error) or type(error).__name__
-                benchmark.summary.update(report_status="failed", report_error=detail)
-                print(f"fastdb-bench: could not generate timing plots: {detail}", file=sys.stderr)
-                exit_code = 1
-            finally:
-                benchmark.save_summary()
         if args.cleanup and exit_code == 0:
             try:
                 benchmark.cleanup()
@@ -89,9 +106,9 @@ def main(argv=None):
                 benchmark.summary["cleanup_status"] = "interrupted"
                 exit_code = 130
             except (BenchmarkError, OSError, subprocess.SubprocessError) as error:
-                detail = getattr(error, "stderr", None) or str(error)
-                benchmark.summary.update(cleanup_status="failed", cleanup_error=detail.strip())
-                print(f"fastdb-bench: cleanup failed: {detail.strip()}", file=sys.stderr)
+                detail = error_message(error)
+                benchmark.summary.update(cleanup_status="failed", cleanup_error=detail)
+                print(f"fastdb-bench: cleanup failed: {detail}", file=sys.stderr)
                 exit_code = 1
             finally:
                 benchmark.save_summary()

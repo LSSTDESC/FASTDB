@@ -1,76 +1,94 @@
-# FASTDB benchmarking
+# Benchmark FASTDB alert ingestion
 
-`fastdb-bench` publishes LASS alerts to an existing non-production FASTDB installation and saves the ingestion logs, timing plots, and run summary together.
+Use `fastdb-bench` on a **development FASTDB installation reserved for synthetic alerts**. Run it on your laptop for a local Kind installation, or on the VM that hosts a single-node development installation. Keep production and shared staging deployments out of these tests, even when you pass `--no-cleanup`.
 
-## Install
+LASS creates fake alerts and sends them to Kafka, a queue running in Docker on the same machine. FASTDB's broker consumer reads the queue and stores the alerts in MongoDB. A scheduled source importer copies the data it needs into PostgreSQL. The benchmark saves logs and timing plots for those steps.
 
-If you already use `pipx`, install from the repository root with `pipx install --editable ./admin/benchmarking`. The command is then available in shells configured for `pipx`. If you installed from the old directory, use `pipx install --force --editable ./admin/benchmarking` to update it.
+## 1. Install the command
 
-For development in a virtual environment, run these commands from the repository root with Python 3.9 or newer:
-
-```sh
-python3 -m venv admin/benchmarking/.venv
-source admin/benchmarking/.venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e ./admin/benchmarking
-```
-
-The install creates the `fastdb-bench` command in the virtual environment. Activate the environment in each new shell. The editable install picks up CLI code changes made in this checkout.
-
-## Usage
-
-Run on the single-node FASTDB VM with Docker, Git, `lass`, and `kubectl` available. Use the kubeconfig of the account running the benchmark. The namespace must have a running LASS-compatible broker consumer and source importer.
-
-An administrator must opt in the namespace after verifying that its LASS broker, MongoDB, and PostgreSQL destinations are dedicated to testing. Keep other producers and consumers off the VM's LASS topic during the run, and start with no pending LASS traffic. A label enables benchmarking for that live namespace.
+You need Docker running, Git, `kubectl`, and a Python environment that supports LASS. Keep `lass` in an environment with a Python executable beside it. From the FASTDB repository root, install both tools into the same environment. For example, if you already have a supported Conda environment named `fastdb`:
 
 ```sh
-kubectl --context default label namespace fastdb-arbutus fastdb-benchmark=enabled
+conda activate fastdb
+python -m pip install lass -e ./admin/benchmarking
 fastdb-bench --help
-fastdb-bench --alerts 100 \
-  --namespace fastdb-arbutus \
-  --no-cleanup --timeout 1200 --output-dir benchmark-results
 ```
 
-| Option | Meaning |
-| --- | --- |
-| `--alerts` | Required positive number of alerts to generate. |
-| `--batch-size` | Optional number of alerts LASS generates before each publish. Must be positive and at most `--alerts`. By default, LASS generates all alerts before publishing. |
-| `--cleanup` / `--no-cleanup` | Delete the run's scoped MongoDB and PostgreSQL records after a successful run. On by default. Use `--no-cleanup` to keep the data or to benchmark a target that has not opted in to cleanup. |
-| `--context` | Kubernetes context. Defaults to the context named `default`. |
-| `--namespace` | Required namespace of the FASTDB installation. |
-| `--timeout` | Positive timeout in seconds. Defaults to 1200. |
-| `--output-dir` | Parent directory for run artifacts. Defaults to `benchmark-results` relative to the working directory. |
+With an activated virtual environment, use the same pip command. If you installed the benchmark with `pipx` from its old location, refresh it with `pipx install --force --editable ./admin/benchmarking` and activate the environment containing `lass` before running it.
 
-To publish 100,000 alerts in batches of 10,000 on local Kind:
+## 2. Choose and check the FASTDB installation
+
+A **context** tells `kubectl` which cluster and account to use. A **namespace** identifies the group of FASTDB services inside that cluster. Use the same context and namespace when checking the deployment, applying labels, and running the benchmark.
+
+| Where FASTDB runs | Where to run the command | Context and namespace |
+| --- | --- | --- |
+| [Local Kind](../../helm/LOCAL_KIND.md) | On your laptop, where Docker runs | Usually `kind-fastdb-local` and `fastdb-local` |
+| [Single-node development VM](../../helm/README.md) | On the development VM | Run `kubectl config current-context` for the context. Use the namespace set by `global.namespace` in that VM's Helm values file. |
+
+On either installation, confirm the namespace has a ready `brokerconsumer` deployment and an active `source-importer` schedule. Replace the example values below for your VM.
+
+```sh
+context=kind-fastdb-local
+namespace=fastdb-local
+kubectl --context "$context" -n "$namespace" get deployment brokerconsumer
+kubectl --context "$context" -n "$namespace" get cronjob source-importer
+```
+
+The consumer must read the LASS topic `lass-topic` from the machine's Kafka port `19092` and decode schema v10.0 with its configured Avro schema file. The chart loads the broker configuration from the file named by `ingestion.brokerConsumer.config`. Set `ingestion.sourceImporter.collections` to include the same MongoDB collection prefix used by that broker. The MongoDB and PostgreSQL services must be in the FASTDB namespace.
+
+**Check this configuration before rebuilding.** Some local and VM development values files still use inline broker settings that the current ingestion template does not read. The [Arbutus broker configuration](../../helm/fastdb/brokerconfigs/brokerconsumer_candiapl_staging.yaml) shows the format. For a development benchmark, use a separate file with only its `lass` entry under `brokers`. Set the importer collections to that entry's `mongodb_collection_base`. The broker pod needs a working route back to Docker on the host. The single-node installer can supply the node address, and Kind uses the Docker host gateway configured in its local values.
+
+When rebuilding Kind, make sure the image tag built by Docker Compose matches the tag the local installer loads and the chart deploys. Their defaults can differ. Run the benchmark with an account that can read the FASTDB workloads and their logs and use `kubectl exec` in the namespace.
+
+Have the person responsible for the installation confirm that it uses test databases and that no other producer or FASTDB deployment uses its LASS topic. Start with the queue drained. Then opt that namespace in:
+
+```sh
+kubectl --context "$context" label namespace "$namespace" fastdb-benchmark=enabled
+```
+
+## 3. Run a small test
+
+Start with 10 alerts. This command keeps the data so you can inspect it. See [Cleanup](#cleanup) before using the default deletion behavior.
+
+```sh
+fastdb-bench --alerts 10 --context "$context" --namespace "$namespace" --no-cleanup
+```
+
+For a larger run, `--batch-size` bounds how many alerts LASS generates in memory before sending them. It does not limit the total data written to Kafka or the databases. As an example, run 100,000 alerts in batches of 10,000:
 
 ```sh
 fastdb-bench --alerts 100000 --batch-size 10000 \
-  --context kind-fastdb-local --namespace fastdb-local --no-cleanup --timeout 7200
+  --context "$context" --namespace "$namespace" --no-cleanup --timeout 7200
 ```
 
-## Run artifacts
+| Option | What it controls |
+| --- | --- |
+| `--alerts` | Required number of alerts. Must be positive. |
+| `--batch-size` | Optional number of alerts LASS generates before each send. Must be between 1 and `--alerts`. If omitted, LASS generates the whole run before sending. |
+| `--context` | Cluster and account. Defaults to the context literally named `default`. |
+| `--namespace` | Required FASTDB namespace. |
+| `--timeout` | Time allowed for setup, publishing, and observing ingestion, in seconds. Defaults to 1,200 (20 minutes). Allow time for an importer job to start after MongoDB receives the last batch. |
+| `--output-dir` | Where to save results. Defaults to `benchmark-results` under your current directory. |
+| `--cleanup` / `--no-cleanup` | Cleanup is on by default. Use `--no-cleanup` to keep the data or when the namespace has not opted in to deletion. |
 
-- `lass.log` contains LASS output for Avro schema 10 generation and publication.
-- `alert-manifest.jsonl` records one line per Kafka acknowledgement, with the run ID, source ID, object ID, topic, partition, and offset. It retains acknowledged deliveries if publishing stops partway through the run. It does not establish that those alerts were ingested.
-- `brokerconsumer-counts.log` contains the LASS count-log entries added during the run, including per-batch parse, wrangle, and store timings.
-- `brokerconsumer.log` contains container logs from the start of publishing.
-- `source-importer/` contains timestamped pod logs for importer jobs observed during the run.
-- `ingestion-timings.pdf` plots broker parse, wrangle, and store times against cumulative alert count, the distribution of store times, and the available timings from all captured importer logs. It works without a display.
-- `summary.json` records the target, images, schedule, producer duration as observed by the CLI, consumer count, importer job timestamps, run status, and report status. Failed runs retain the artifacts captured before the error and can produce a partial report.
+## 4. Read the results
 
-A run checks for the requested number of messages in completed MongoDB store batches and logs from a successful importer job created after the consumer drained. The timeout should allow for at least one additional importer cycle. These checks use the logs and Job status.
+Open the run directory printed by the command:
 
-Overall importer durations cover all collections configured for each invocation. Per-batch durations use the LASS collection and are normalized to 50,000 sources when the importer runs with `-v` and logs batch counts. With the standard Helm log level, the report uses overall importer durations.
+- `summary.json` gives the run status, counts, timing totals, and any error.
+- `ingestion-timings.pdf` shows broker decoding, preparation and storage times, and available importer timings. Overall importer times include every configured collection. Detailed LASS batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
+- `alert-manifest.jsonl` lists the source and object IDs and Kafka location for each accepted message. Kafka acceptance confirms publishing. The normal run checks MongoDB store logs and a later successful importer job. It does not look up each source in PostgreSQL.
+- `lass.log`, `brokerconsumer.log`, `brokerconsumer-counts.log`, and `source-importer/` contain the logs used to diagnose a run. A failed run can still have logs and a partial report.
 
 ## Cleanup
 
-Cleanup is on by default and supports Kind and direct Kubernetes installations. Use it on a FASTDB deployment dedicated to synthetic LASS alerts. In addition to the benchmark label, the namespace must explicitly opt in with `fastdb-benchmark-cleanup=enabled`. The deployment needs a LASS-only broker and importer, namespace-local databases, dedicated base processing versions, and no raw alert cache. Use `--no-cleanup` for other targets. For example, to opt in the local Kind namespace after verifying the installation:
+Cleanup is on by default. It requires a second namespace label and checks that the importer and broker are set up only for LASS, raw alert caching is off, and the importer uses dedicated base processing versions. If the namespace has not opted in to cleanup, the default command stops before sending alerts. Apply the label only after reviewing the development installation:
 
 ```sh
-kubectl --context kind-fastdb-local label namespace fastdb-local fastdb-benchmark-cleanup=enabled
-fastdb-bench --alerts 10 --context kind-fastdb-local --namespace fastdb-local --cleanup
+kubectl --context "$context" label namespace "$namespace" fastdb-benchmark-cleanup=enabled
+fastdb-bench --alerts 10 --context "$context" --namespace "$namespace"
 ```
 
-Cleanup starts after the ingestion checks and report finish. It uses the run's acknowledgement manifest and checks MongoDB provenance, the import watermark, PostgreSQL processing versions, and references from other data. The logs, plots, and manifest stay in the run directory, along with `cleanup.log`. Kafka data and shared root objects are kept. The two databases commit separately, so review `cleanup.log` if cleanup reports an error.
+After a successful run and report, the tool checks the exact source and object IDs in the manifest against stored records. It also checks the importer checkpoint, which records how far it has read, and looks for references from outside the run. It then removes the matching records from PostgreSQL and MongoDB and writes progress to `cleanup.log`. It keeps the logs, plots, manifest, Kafka messages, and shared root objects. Database space can be reused after deletion. The Docker disk image may stay the same size.
 
-See the [Helm LASS walkthrough](../../helm/README.md#6-ingest-simulated-lass-alerts) for the existing manual ingestion process.
+PostgreSQL and MongoDB commit separately. If cleanup fails, inspect `summary.json` and `cleanup.log` before taking further action. Starting another benchmark publishes a new set of alerts.

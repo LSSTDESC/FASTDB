@@ -21,6 +21,7 @@ class BenchmarkError(Exception):
 
 
 def require(condition, message):
+    """Stop the run with a message the operator can act on."""
     if not condition:
         raise BenchmarkError(message)
 
@@ -72,9 +73,11 @@ class Benchmark:
                               errors="replace", timeout=min(30, self.remaining()))
 
     def kube(self, *args, check=True):
+        """Run kubectl against the context and namespace chosen for this run."""
         return self.command(*self.kubectl, *args, check=check).stdout
 
     def resource(self, *args):
+        """Read a Kubernetes resource as a Python object."""
         return json.loads(self.kube("get", *args, "-o", "json"))
 
     def preflight(self):
@@ -83,15 +86,16 @@ class Benchmark:
             branch = self.command("git", "-C", str(checkout), "branch", "--show-current", check=False)
             require(branch.stdout.strip() != "candiapl-main", "Benchmarks are blocked on candiapl-main.")
 
-        namespace = self.resource("namespace", self.args.namespace)
+        namespace = self.resource("namespace", self.args.namespace)["metadata"]
+        labels = namespace.get("labels", {})
         require(not re.search(r"(^|[-_])(prod|production)([-_]|$)", self.args.namespace, re.I),
                 "Benchmarks are blocked in production namespaces.")
-        require(namespace["metadata"].get("labels", {}).get("fastdb-benchmark") == "enabled",
+        require(labels.get("fastdb-benchmark") == "enabled",
                 "The target namespace must have the fastdb-benchmark=enabled label.")
         if self.args.cleanup:
-            require(namespace["metadata"].get("labels", {}).get("fastdb-benchmark-cleanup") == "enabled",
+            require(labels.get("fastdb-benchmark-cleanup") == "enabled",
                     "Cleanup requires the fastdb-benchmark-cleanup=enabled namespace label.")
-            self.cleanup_namespace_uid = namespace["metadata"]["uid"]
+            self.cleanup_namespace_uid = namespace["uid"]
             self.summary["cleanup_status"] = "pending"
 
         config_map = self.resource("configmap", "ingestion-config")
@@ -118,13 +122,15 @@ class Benchmark:
             # Helm embeds the importer invocation in a multiline shell script.
             lines = command[-1].replace("\\\n", " ").splitlines()
             command = next((shlex.split(line) for line in lines if "/source_importer.py " in line), [])
-        require("-c" in command and "-o" in command and
-                collection in command[command.index("-c") + 1:command.index("-o")],
+        require("-c" in command and "-o" in command,
+                "The source-importer command must specify collections and processing versions.")
+        collections = command[command.index("-c") + 1:command.index("-o")]
+        require(collection in collections,
                 "The source-importer CronJob must import the LASS collection.")
         if self.args.cleanup:
             versions = {command[command.index(flag) + 1] for flag in ("-o", "-p", "-s", "-f") if flag in command}
             require(set(config["brokers"]) == {"lass"} and not broker.get("cache_alerts") and
-                    command[command.index("-c") + 1:command.index("-o")] == [collection] and
+                    collections == [collection] and
                     len(versions) == 1 and all(flag in command for flag in ("-o", "-p", "-s", "-f")),
                     "Cleanup requires a LASS-only importer and broker, one processing version, and no alert cache.")
             self.cleanup_collection = collection
@@ -154,6 +160,7 @@ class Benchmark:
         self.command("docker", "info", "--format", "{{.ServerVersion}}")
         lass = shutil.which("lass")
         require(lass, "The LASS executable must be on PATH.")
+        # Use LASS's environment even when fastdb-bench itself is installed via pipx.
         lass_python = Path(lass).resolve().with_name("python")
         require(lass_python.is_file(), "Could not find Python alongside the LASS executable.")
         publisher = Path(__file__).resolve().with_name("fastdb_bench_publish.py")
@@ -303,6 +310,7 @@ class Benchmark:
                 self.cleanup_config_version and self.resource("cronjob", "source-importer")["spec"] ==
                 self.cleanup_importer_spec, "Ingestion configuration changed after preflight.")
         worker = Path(__file__).with_name("fastdb_bench_cleanup.py").read_text(encoding="utf-8")
+        # Use the shell pod's database access and pass the exact run IDs on stdin.
         with (self.directory / "alert-manifest.jsonl").open(encoding="utf-8") as manifest, \
              (self.directory / "cleanup.log").open("w", encoding="utf-8") as output:
             subprocess.run(
@@ -316,7 +324,7 @@ class Benchmark:
     def save_summary(self):
         """Write the final status and timing metadata to the run directory."""
         manifest = self.directory / "alert-manifest.jsonl"
-        if manifest.exists():
+        if "alerts_acknowledged" not in self.summary and manifest.exists():
             self.summary["alert_manifest"] = manifest.name
             with manifest.open(encoding="utf-8") as entries:
                 self.summary["alerts_acknowledged"] = sum(line.endswith("\n") for line in entries)

@@ -35,6 +35,7 @@ def publish(count, batch_size, manifest_path):
     failed = 0
     with manifest_path.open("x", encoding="utf-8", buffering=1) as manifest:
         def acknowledge(source_id, object_id, error, message):
+            """Record the location Kafka assigned to one accepted alert."""
             nonlocal acknowledged, failed
             if error is not None:
                 failed += 1
@@ -63,6 +64,7 @@ def publish(count, batch_size, manifest_path):
                             producer.produce("lass-topic", payload, callback=callback)
                             break
                         except BufferError:
+                            # Let Kafka drain the producer queue before retrying this alert.
                             producer.poll(0.1)
                     producer.poll(0)
             finally:
@@ -74,6 +76,7 @@ def publish(count, batch_size, manifest_path):
 
 
 def main():
+    """Read the arguments passed by fastdb-bench and start the publisher."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=version("lass"))
     parser.add_argument("count", type=int)

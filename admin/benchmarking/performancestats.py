@@ -48,6 +48,7 @@ def parse_consumer_logs(filename):
 
 
 def _importer_entries(text):
+    """Read FASTDB log messages, including logs prefixed by kubectl timestamps."""
     for line in text.splitlines():
         match = _LOG_ENTRY.search(line)
         if match:
@@ -101,6 +102,7 @@ def parse_sourceimporter_logs(filename):
 
 
 def _importer_runtimes(entries):
+    """Yield the summary runtime from each completed importer invocation."""
     for _, message in entries:
         match = _IMPORT_TIME.fullmatch(message)
         if match:
@@ -182,6 +184,7 @@ def milliontest(
     brokerpollog='logs/brokerpoll_counts_LASS-aug25.log',
     sourceimporterlog='logs/source-importer-aug25.part2.log'
 ):
+    """Reproduce the historical laptop and VM comparison from saved logs."""
     # Laptop log
     parse_ts, wrangle_ts, store_ts = parse_consumer_logs(laptoplog)
     laptop_means = [ # for alerts in batches of 10
@@ -191,9 +194,6 @@ def milliontest(
     ]
 
     parse_ts, wrangle_ts, store_ts = parse_consumer_logs(brokerpollog)
-    # parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/brokerpoll_counts_LASS-aug5.log')
-    # parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/prelimtests_brokerpoll_counts_LASS-jul31.log')
-    # parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/million_brokerpoll_counts_LASS-aug4.log')
     vm_means = [ # for alerts in batches of 10
         np.mean(parse_ts),
         np.mean(wrangle_ts),
@@ -262,7 +262,7 @@ def milliontest(
 
     # smooth
     step = 500
-    # some missing alerts... add a fudge
+    # Pad the historical sample to match the original smoothing window.
     store_ts_smth = store_ts + [0]*10
     wrangle_ts_smth = wrangle_ts + [0]*10
     parse_ts_smth = parse_ts + [0]*10
@@ -275,7 +275,6 @@ def milliontest(
         axs['C'].plot(
             np.arange(0, 1e5, step=step),
             np.reshape(crv, (len(crv)//step, step)).mean(axis=1),
-            # label='store time',
             c=c, alpha=1,
             label=lbl
         )
@@ -297,7 +296,6 @@ def milliontest(
 
     axs['D'].hist(store_ts, label='VM Store Time', bins=1000)
     print(f"{max(store_ts) = }, {min(store_ts) = }")
-    # axs['D'].hist(parse_ts, bins=150)
     axs['D'].set_xlim(0, 1)
     axs['D'].legend()
     axs['D'].set_xlabel("Times (s)")
@@ -309,6 +307,7 @@ def milliontest(
 
 
 def hundredktest():
+    """Reproduce the historical 100,000-alert comparison from its original logs."""
     parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/brokerpoll_counts_LASS-may13.log')
     laptop_means = [ # for alerts in batches of 10
         np.mean(parse_ts),
@@ -317,8 +316,6 @@ def hundredktest():
     ]
 
     parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/brokerpoll_counts_LASS-aug10.log')
-    # parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/prelimtests_brokerpoll_counts_LASS-jul31.log')
-    # parse_ts, wrangle_ts, store_ts = parse_consumer_logs('logs/million_brokerpoll_counts_LASS-aug4.log')
     vm_means = [ # for alerts in batches of 10
         np.mean(parse_ts),
         np.mean(wrangle_ts),
@@ -398,7 +395,6 @@ def hundredktest():
         axs['C'].plot(
             np.arange(0, 1e4, step=step),
             np.reshape(crv, (len(crv)//step, step)).mean(axis=1),
-            # label='store time',
             c=c, alpha=1,
             label=lbl
         )
@@ -411,7 +407,6 @@ def hundredktest():
 
     axs['D'].hist(store_ts, label='VM Store Time', bins=1000)
     print(f"{max(store_ts) = }, {min(store_ts) = }")
-    # axs['D'].hist(parse_ts, bins=150)
     axs['D'].set_xlim(0, 1)
     axs['D'].legend()
     axs['D'].set_xlabel("Times (s)")
@@ -422,7 +417,4 @@ def hundredktest():
     plt.close()
 
 if __name__ == "__main__":
-    # hundredktest()
     milliontest()
-    # parse_sourceimporter_logs('logs/testsimporter.log')
-    # parse_sourceimporter_logs('logs/source-importer-aug25.part2.log')
