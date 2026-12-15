@@ -136,13 +136,17 @@ def plot_run(directory, collection):
     FigureCanvasAgg(figure)
     broker_ax, store_ax, job_ax, batch_ax = figure.subplots(2, 2).flat
     figure.suptitle("FASTDB ingestion timings")
-    broker_ax.set(title="Kafka → MongoDB", xlabel="Cumulative alerts handled", ylabel="Batch duration (s)")
+    broker_ax.set(title="Kafka → MongoDB", xlabel="Cumulative alerts handled",
+                  ylabel="Batch duration (s, log scale)", yscale="log")
     store_ax.set(title="MongoDB store time distribution", xlabel="Batch duration (s)", ylabel="Batches")
     if broker:
         counts, parse, wrangle, store = zip(*broker)
         x = np.cumsum(counts)
         for values, label in ((parse, "Parse"), (wrangle, "Wrangle"), (store, "Store")):
-            broker_ax.plot(x, values, label=label, marker="." if len(x) == 1 else None)
+            # Timings rounded to zero have no position on a logarithmic axis.
+            positive_times = np.ma.masked_less_equal(values, 0)
+            broker_ax.plot(x, positive_times, label=label,
+                           marker="." if positive_times.count() == 1 else None)
         broker_ax.legend()
         store_ax.hist(store, bins=min(50, len(store)))
     else:
