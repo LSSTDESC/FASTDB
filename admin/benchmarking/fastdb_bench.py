@@ -31,6 +31,8 @@ def main(argv=None):
     )
     parser.add_argument("--alerts", required=True, type=positive_int, help="number of alerts to generate")
     parser.add_argument("--batch-size", type=positive_int, help="number of alerts LASS generates before each publish")
+    parser.add_argument("--cleanup", action=argparse.BooleanOptionalAction, default=True,
+                        help="delete this run's ingested alerts from an approved Kubernetes installation")
     parser.add_argument("--context", default="default", help="Kubernetes context for the FASTDB installation")
     parser.add_argument("--namespace", required=True, help="namespace of the FASTDB installation")
     parser.add_argument("--timeout", type=positive_int, default=1200, help="benchmark timeout in seconds")
@@ -77,6 +79,19 @@ def main(argv=None):
                 detail = str(error) or type(error).__name__
                 benchmark.summary.update(report_status="failed", report_error=detail)
                 print(f"fastdb-bench: could not generate timing plots: {detail}", file=sys.stderr)
+                exit_code = 1
+            finally:
+                benchmark.save_summary()
+        if args.cleanup and exit_code == 0:
+            try:
+                benchmark.cleanup()
+            except KeyboardInterrupt:
+                benchmark.summary["cleanup_status"] = "interrupted"
+                exit_code = 130
+            except (BenchmarkError, OSError, subprocess.SubprocessError) as error:
+                detail = getattr(error, "stderr", None) or str(error)
+                benchmark.summary.update(cleanup_status="failed", cleanup_error=detail.strip())
+                print(f"fastdb-bench: cleanup failed: {detail.strip()}", file=sys.stderr)
                 exit_code = 1
             finally:
                 benchmark.save_summary()

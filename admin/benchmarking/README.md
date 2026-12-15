@@ -28,13 +28,14 @@ kubectl --context default label namespace fastdb-arbutus fastdb-benchmark=enable
 fastdb-bench --help
 fastdb-bench --alerts 100 \
   --namespace fastdb-arbutus \
-  --timeout 1200 --output-dir benchmark-results
+  --no-cleanup --timeout 1200 --output-dir benchmark-results
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `--alerts` | Required positive number of alerts to generate. |
 | `--batch-size` | Optional number of alerts LASS generates before each publish. Must be positive and at most `--alerts`. By default, LASS generates all alerts before publishing. |
+| `--cleanup` / `--no-cleanup` | Delete the run's scoped MongoDB and PostgreSQL records after a successful run. On by default. Use `--no-cleanup` to keep the data or to benchmark a target that has not opted in to cleanup. |
 | `--context` | Kubernetes context. Defaults to the context named `default`. |
 | `--namespace` | Required namespace of the FASTDB installation. |
 | `--timeout` | Positive timeout in seconds. Defaults to 1200. |
@@ -44,7 +45,7 @@ To publish 100,000 alerts in batches of 10,000 on local Kind:
 
 ```sh
 fastdb-bench --alerts 100000 --batch-size 10000 \
-  --context kind-fastdb-local --namespace fastdb-local --timeout 7200
+  --context kind-fastdb-local --namespace fastdb-local --no-cleanup --timeout 7200
 ```
 
 ## Run artifacts
@@ -60,5 +61,16 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 A run checks for the requested number of messages in completed MongoDB store batches and logs from a successful importer job created after the consumer drained. The timeout should allow for at least one additional importer cycle. These checks use the logs and Job status.
 
 Overall importer durations cover all collections configured for each invocation. Per-batch durations use the LASS collection and are normalized to 50,000 sources when the importer runs with `-v` and logs batch counts. With the standard Helm log level, the report uses overall importer durations.
+
+## Cleanup
+
+Cleanup is on by default and supports Kind and direct Kubernetes installations. Use it on a FASTDB deployment dedicated to synthetic LASS alerts. In addition to the benchmark label, the namespace must explicitly opt in with `fastdb-benchmark-cleanup=enabled`. The deployment needs a LASS-only broker and importer, namespace-local databases, dedicated base processing versions, and no raw alert cache. Use `--no-cleanup` for other targets. For example, to opt in the local Kind namespace after verifying the installation:
+
+```sh
+kubectl --context kind-fastdb-local label namespace fastdb-local fastdb-benchmark-cleanup=enabled
+fastdb-bench --alerts 10 --context kind-fastdb-local --namespace fastdb-local --cleanup
+```
+
+Cleanup starts after the ingestion checks and report finish. It uses the run's acknowledgement manifest and checks MongoDB provenance, the import watermark, PostgreSQL processing versions, and references from other data. The logs, plots, and manifest stay in the run directory, along with `cleanup.log`. Kafka data and shared root objects are kept. The two databases commit separately, so review `cleanup.log` if cleanup reports an error.
 
 See the [Helm LASS walkthrough](../../helm/README.md#6-ingest-simulated-lass-alerts) for the existing manual ingestion process.

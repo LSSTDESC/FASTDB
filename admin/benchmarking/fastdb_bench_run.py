@@ -88,9 +88,14 @@ class Benchmark:
                 "Benchmarks are blocked in production namespaces.")
         require(namespace["metadata"].get("labels", {}).get("fastdb-benchmark") == "enabled",
                 "The target namespace must have the fastdb-benchmark=enabled label.")
+        if self.args.cleanup:
+            require(namespace["metadata"].get("labels", {}).get("fastdb-benchmark-cleanup") == "enabled",
+                    "Cleanup requires the fastdb-benchmark-cleanup=enabled namespace label.")
+            self.cleanup_namespace_uid = namespace["metadata"]["uid"]
+            self.summary["cleanup_status"] = "pending"
 
-        config = self.resource("configmap", "ingestion-config")
-        config = yaml.safe_load(config["data"]["brokerconsumer.yaml"])
+        config_map = self.resource("configmap", "ingestion-config")
+        config = yaml.safe_load(config_map["data"]["brokerconsumer.yaml"])
         require(isinstance(config, dict), "The brokerconsumer configuration is empty or invalid.")
         broker = config.get("brokers", {}).get("lass", {})
         require(broker.get("server") in {"localhost:19092", "host.docker.internal:19092"}
@@ -116,6 +121,19 @@ class Benchmark:
         require("-c" in command and "-o" in command and
                 collection in command[command.index("-c") + 1:command.index("-o")],
                 "The source-importer CronJob must import the LASS collection.")
+        if self.args.cleanup:
+            versions = {command[command.index(flag) + 1] for flag in ("-o", "-p", "-s", "-f") if flag in command}
+            require(set(config["brokers"]) == {"lass"} and not broker.get("cache_alerts") and
+                    command[command.index("-c") + 1:command.index("-o")] == [collection] and
+                    len(versions) == 1 and all(flag in command for flag in ("-o", "-p", "-s", "-f")),
+                    "Cleanup requires a LASS-only importer and broker, one processing version, and no alert cache.")
+            self.cleanup_collection = collection
+            self.cleanup_version = versions.pop()
+            self.cleanup_config_version = config_map["metadata"]["resourceVersion"]
+            self.cleanup_importer_spec = spec
+            self.cleanup_broker = broker.get("brokername_for_alerts")
+            require(self.cleanup_broker and not broker.get("no_wrangle"),
+                    "Cleanup requires an explicit LASS broker name and normal ingestion.")
 
         mongo_host = self.kube("get", "configmap", "mongodb-config", "-o", "jsonpath={.data.MONGODB_HOST}")
         require(mongo_host == "mongodb", "The benchmark requires the namespace-local MongoDB service.")
@@ -271,6 +289,29 @@ class Benchmark:
             self.summary["producer_command"] = lass
             self.ingest(lass)
             self.summary["status"] = "completed"
+
+    def cleanup(self):
+        """Run the scoped database cleanup only after saving the report and manifest."""
+        require(self.summary["status"] == "completed" and self.summary["report_status"] == "generated" and
+                self.summary.get("alerts_acknowledged") == self.args.alerts,
+                "Cleanup requires a completed run, timing report, and complete acknowledgement manifest.")
+        namespace = self.resource("namespace", self.args.namespace)["metadata"]
+        require(namespace["uid"] == self.cleanup_namespace_uid and
+                namespace.get("labels", {}).get("fastdb-benchmark-cleanup") == "enabled",
+                "Cleanup target changed after preflight.")
+        require(self.resource("configmap", "ingestion-config")["metadata"]["resourceVersion"] ==
+                self.cleanup_config_version and self.resource("cronjob", "source-importer")["spec"] ==
+                self.cleanup_importer_spec, "Ingestion configuration changed after preflight.")
+        worker = Path(__file__).with_name("fastdb_bench_cleanup.py").read_text(encoding="utf-8")
+        with (self.directory / "alert-manifest.jsonl").open(encoding="utf-8") as manifest, \
+             (self.directory / "cleanup.log").open("w", encoding="utf-8") as output:
+            subprocess.run(
+                [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", worker,
+                 self.directory.name, str(self.args.alerts), self.cleanup_collection, self.cleanup_version,
+                 self.cleanup_broker, self.summary["producer_started_at"], self.summary["consumer_drained_at"]],
+                stdin=manifest, stdout=output, stderr=subprocess.PIPE, text=True, check=True, timeout=300,
+            )
+        self.summary["cleanup_status"] = "completed"
 
     def save_summary(self):
         """Write the final status and timing metadata to the run directory."""
