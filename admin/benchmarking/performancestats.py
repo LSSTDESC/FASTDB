@@ -1,86 +1,181 @@
+"""Parse FASTDB ingestion logs and plot benchmark timings."""
+
+import datetime as dt
+from pathlib import Path
 import re
+
 import matplotlib.pyplot as plt
 from matplotlib import ticker
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 import numpy as np
-import datetime as dt
 
-def parse_sourceimporter_batch(text, batchlength_s=5*60):
-    import_ptrn = r'\[(.*)\] - (Importing \w*|Done)+'
-    steps_ptrn  = r'\[(.*)\].+\.\.\.(.+)'
-    batchlines = text.split('\n')
 
-    batch_starttime = dt.datetime.fromisoformat(batchlines[1].split(' - ')[0][1:])
-    batch_endtime = dt.datetime.fromisoformat(batchlines[-1].split(' - ')[0][1:])
-    batchtime = (batch_endtime - batch_starttime).seconds
-    batchsize = int(re.findall(r'wrote (\d*) rows', batchlines[3])[0])
-    batchrate = batchsize / batchtime
-    norm_batchtime = 0 if batchsize <= 0 else 50000 * batchtime / (batchsize)
+_HANDLING = re.compile(r"Handling (\d+) messages;")
+_BROKER_TIME = re.compile(r"\.\.\.(parse|wrangle|store) time: (\d+(?:\.\d+)?)")
+_LOG_ENTRY = re.compile(
+    r"\[(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?) - (?:DEBUG|INFO|WARNING|ERROR)\] - (.*)"
+)
+_IMPORT_TIME = re.compile(r"Time to import: (\d+(?:\.\d+)?) seconds")
+_SOURCE_COUNT = re.compile(r"\.\.\.inserted (\d+) sources\b")
+_STAGED_COUNT = re.compile(r"\.\.\.wrote (\d+) rows to temp_diasource_import\b")
 
-    importtimes = re.findall(import_ptrn, text)
-    steptimes   = re.findall(steps_ptrn, text)
-    # print(importtimes)
-    # print(steptimes)
-    # return importtimes, steptimes
 
-    print(batchtime, batchsize, batchrate, norm_batchtime)
-    return norm_batchtime
+def _consumer_batches(text):
+    """Read complete broker batches without depending on cache rows or batch size."""
+    batches = []
+    count = None
+    times = {}
+    for line in text.splitlines():
+        handling = _HANDLING.search(line)
+        if handling:
+            count = int(handling[1])
+            times = {}
+            continue
+        timing = _BROKER_TIME.search(line)
+        if count is not None and timing:
+            times[timing[1]] = float(timing[2])
+            if len(times) == 3:
+                batches.append((count, times["parse"], times["wrangle"], times["store"]))
+                count = None
+    return batches
 
-def parse_sourceimporter_logs(filename):
-    batchpattern = r'(Importing from 2026(.*?)Done)'
-    batchtimes = []
-    with open(filename, 'r+') as f:
-        text = f.read()
-        batchlength = text.split('\n')[1].split(' minute')[0][-1] # minutes
-
-        batches = re.findall(batchpattern, text, flags=re.S) # batches[0][0] is a batch
-        for batch in batches:
-            batchtimes.append(parse_sourceimporter_batch(batch[0]))
-
-    # exit()
-    time_to_import = 0
-    with open(filename, 'r+') as f:
-        lines = f.readlines()
-        time_to_import = float(lines[-1].split('import: ')[-1].split(' seconds')[0])
-
-    return (
-        time_to_import,
-        batchtimes
-    )
 
 def parse_consumer_logs(filename):
-    log_pattern = (
-        r'(\d{4}-\d{2}-\d{2})\s(\d{2}:\d{2}:\d{2}).+Handling.'
-        r'(\d+).+(?:\n.+){9}\n.+:\s(\d\.\d+)\n.+:\s(\d\.\d+)\n.+:\s(\d\.\d+)'
-    )
+    """Return the parse, wrangle, and store duration series in seconds."""
+    batches = _consumer_batches(Path(filename).read_text(encoding="utf-8"))
+    return tuple([batch[index] for batch in batches] for index in (1, 2, 3))
 
-    tstamps, parse_ts, wrangle_ts, store_ts = [], [], [] ,[]
-    alertcount = 0
-    with open(filename, 'r+') as f:
-        text = f.read()
-        match = re.findall(log_pattern, text)
+
+def _importer_entries(text):
+    for line in text.splitlines():
+        match = _LOG_ENTRY.search(line)
         if match:
-            # print("found", match.groups())
-            # [print(m) for m in match]
-            for m in match:
-                d, t, a, pt, wt, st = m
-                # print(d, t, a, pt, wt, st)
-                tstamps.append((d,t))
-                alertcount += int(a)
-                parse_ts.append(float(pt))
-                wrangle_ts.append(float(wt))
-                store_ts.append(float(st))
+            # Prefer Kubernetes' timestamp for ordering logs across pods.
+            timestamp = line[:match.start()].strip() or match[1]
+            # Python 3.9 accepts microseconds, while Kubernetes can emit nanoseconds.
+            timestamp = re.sub(r"\.(\d+)", lambda part: "." + part[1][:6].ljust(6, "0"), timestamp, count=1)
+            timestamp = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=dt.timezone.utc)
+            yield timestamp, match[2]
 
-    return parse_ts, wrangle_ts, store_ts
 
-# parse_ts, wrangle_ts, store_ts = parse_consumer_logs('brokerpoll_counts_LASS.log')
-# plt.plot(parse_ts, label='parse time')
-# plt.plot(wrangle_ts, label='wrangle time')
-# plt.plot(store_ts, label='store time')
-# plt.xlabel("alert block (10 alerts each)")
-# plt.ylabel("Time (s)")
-# plt.legend()
-# # plt.savefig('timseries.pdf')
-# plt.show()
+def _importer_batches(entries, collection=None):
+    """Yield durations and source counts for finished batches in the selected collection."""
+    current_collection = None
+    start = None
+    for timestamp, message in entries:
+        if message.startswith("Importing from ") and message.endswith("*..."):
+            current_collection = message[len("Importing from "):-4]
+            start = None
+        elif message.startswith("Importing from ") and " to " in message:
+            start = timestamp if collection is None or current_collection == collection else None
+            inserted = staged = None
+        elif start is not None:
+            sources = _SOURCE_COUNT.search(message)
+            rows = _STAGED_COUNT.search(message)
+            if sources:
+                inserted = int(sources[1])
+            if rows:
+                staged = int(rows[1])
+            if message == "Done.":
+                yield (timestamp - start).total_seconds(), inserted if inserted is not None else staged
+                start = None
+
+
+def parse_sourceimporter_batch(text, batchlength_s=5*60):
+    """Return a completed batch's duration scaled to 50,000 imported sources."""
+    # Retain the historical signature. The elapsed time comes from log timestamps.
+    elapsed, count = next(_importer_batches(_importer_entries(text)), (0, 0))
+    return 50000 * elapsed / count if count else 0
+
+
+def parse_sourceimporter_logs(filename):
+    """Return overall importer runtime and normalized durations for completed batches."""
+    entries = list(_importer_entries(Path(filename).read_text(encoding="utf-8")))
+    total = next(_importer_runtimes(reversed(entries)), None)
+    batches = [50000 * elapsed / count if count else 0
+               for elapsed, count in _importer_batches(entries)]
+    return total, batches
+
+
+def _importer_runtimes(entries):
+    for _, message in entries:
+        match = _IMPORT_TIME.fullmatch(message)
+        if match:
+            yield float(match[1])
+
+
+def plot_run(directory, collection):
+    """Save a headless timing report for all broker batches and captured importer jobs."""
+    broker_log = directory / "brokerconsumer-counts.log"
+    broker = _consumer_batches(broker_log.read_text(encoding="utf-8")) if broker_log.exists() else []
+    logs = []
+    for path in (directory / "source-importer").glob("*.log"):
+        entries = list(_importer_entries(path.read_text(encoding="utf-8")))
+        if entries:
+            logs.append((entries[0][0], path.name, entries))
+    logs.sort()
+
+    job_times = []
+    import_batches = []
+    for _, _, entries in logs:
+        job_times.extend(_importer_runtimes(entries))
+        import_batches.extend(_importer_batches(entries, collection))
+
+    if not (broker or job_times or import_batches):
+        return {
+            "report_status": "unavailable",
+            "report_reason": "No recognized broker or importer timing entries.",
+        }
+
+    figure = Figure(figsize=(12, 8), layout="constrained")
+    FigureCanvasAgg(figure)
+    broker_ax, store_ax, job_ax, batch_ax = figure.subplots(2, 2).flat
+    figure.suptitle("FASTDB ingestion timings")
+    broker_ax.set(title="Kafka → MongoDB", xlabel="Cumulative alerts handled", ylabel="Batch duration (s)")
+    store_ax.set(title="MongoDB store time distribution", xlabel="Batch duration (s)", ylabel="Batches")
+    if broker:
+        counts, parse, wrangle, store = zip(*broker)
+        x = np.cumsum(counts)
+        for values, label in ((parse, "Parse"), (wrangle, "Wrangle"), (store, "Store")):
+            broker_ax.plot(x, values, label=label, marker="." if len(x) == 1 else None)
+        broker_ax.legend()
+        store_ax.hist(store, bins=min(50, len(store)))
+    else:
+        for axis in (broker_ax, store_ax):
+            axis.text(0.5, 0.5, "No complete broker timings", ha="center", transform=axis.transAxes)
+
+    job_ax.set(title="Source importer runtime (all configured collections)",
+               xlabel="Completed importer invocation", ylabel="Duration (s)")
+    if job_times:
+        job_ax.plot(range(1, len(job_times) + 1), job_times, marker="o")
+    else:
+        job_ax.text(0.5, 0.5, "No overall importer timings", ha="center", transform=job_ax.transAxes)
+    job_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+
+    batch_ax.set(title="MongoDB → PostgreSQL", xlabel="Importer batch",
+                 ylabel="Seconds per 50,000 sources")
+    normalized = [(index, 50000 * elapsed / count)
+                  for index, (elapsed, count) in enumerate(import_batches, 1) if count]
+    if normalized:
+        batch_ax.plot(*zip(*normalized), marker=".")
+    else:
+        batch_ax.text(0.5, 0.5, "No per-batch source timings (requires verbose importer logs)",
+                      ha="center", wrap=True, transform=batch_ax.transAxes)
+    batch_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+
+    output = directory / "ingestion-timings.pdf"
+    figure.savefig(output)
+    return {
+        "report_status": "generated" if broker and (job_times or import_batches) else "partial",
+        "report_file": output.name,
+        "broker_timing_batches": len(broker),
+        "importer_timed_invocations": len(job_times),
+        "importer_timing_batches": len(normalized),
+    }
+
 
 def milliontest(
     laptoplog='logs/brokerpoll_counts_LASS-may13.log',
@@ -230,7 +325,7 @@ def hundredktest():
         np.mean(store_ts)
     ]
 
-    time_to_import = parse_sourceimporter_logs('logs/sourceimporter-aug10.log') # seconds
+    time_to_import, _ = parse_sourceimporter_logs('logs/sourceimporter-aug10.log') # seconds
     vm_totalalerts = len(parse_ts)*10
     vm_alertrate = 1 / ((sum(vm_means)/10) + (time_to_import/vm_totalalerts)) # alerts/s
     vm_dailyrate = vm_alertrate * (60*60*24)  # alerts/day

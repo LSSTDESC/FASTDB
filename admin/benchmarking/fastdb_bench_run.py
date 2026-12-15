@@ -56,7 +56,7 @@ class Benchmark:
             "namespace": args.namespace,
             "alerts_requested": args.alerts,
             "timeout_seconds": args.timeout,
-            "report_status": "raw logs only",
+            "report_status": "not generated",
         }
 
     def remaining(self):

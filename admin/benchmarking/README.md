@@ -1,18 +1,18 @@
 # FASTDB benchmarking
 
-`fastdb-bench` publishes LASS alerts to an existing non-production FASTDB installation and saves the ingestion logs and run summary together. The plotting code will use this run directory when it is integrated.
+`fastdb-bench` publishes LASS alerts to an existing non-production FASTDB installation and saves the ingestion logs, timing plots, and run summary together.
 
 ## Install
 
-If you already use `pipx`, install from the repository root with `pipx install --editable ./benchmarking`. The command is then available in shells configured for `pipx`.
+If you already use `pipx`, install from the repository root with `pipx install --editable ./admin/benchmarking`. The command is then available in shells configured for `pipx`. If you installed from the old directory, use `pipx install --force --editable ./admin/benchmarking` to update it.
 
 For development in a virtual environment, run these commands from the repository root with Python 3.9 or newer:
 
 ```sh
-python3 -m venv benchmarking/.venv
-source benchmarking/.venv/bin/activate
+python3 -m venv admin/benchmarking/.venv
+source admin/benchmarking/.venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e ./benchmarking
+python -m pip install -e ./admin/benchmarking
 ```
 
 The install creates the `fastdb-bench` command in the virtual environment. Activate the environment in each new shell. The editable install picks up CLI code changes made in this checkout.
@@ -45,8 +45,11 @@ fastdb-bench --alerts 100 \
 - `brokerconsumer-counts.log` contains the LASS count-log entries added during the run, including per-batch parse, wrangle, and store timings.
 - `brokerconsumer.log` contains container logs from the start of publishing.
 - `source-importer/` contains timestamped pod logs for importer jobs observed during the run.
-- `summary.json` records the target, images, schedule, producer duration as observed by the CLI, consumer count, importer job timestamps, and run status. Failed runs retain the artifacts captured before the error.
+- `ingestion-timings.pdf` plots broker parse, wrangle, and store times against cumulative alert count, the distribution of store times, and the available timings from all captured importer logs. It works without a display.
+- `summary.json` records the target, images, schedule, producer duration as observed by the CLI, consumer count, importer job timestamps, run status, and report status. Failed runs retain the artifacts captured before the error and can produce a partial report.
 
-A run succeeds after observing the requested number of messages in completed MongoDB store batches and capturing logs from a successful importer job created after the consumer drained. The existing CronJob schedule is used, so the timeout should allow for at least one additional importer cycle. These are log-based checks. Verification of individual source IDs in PostgreSQL and plot generation are pending. The importer logs can include other collections configured for that installation.
+A run checks for the requested number of messages in completed MongoDB store batches and logs from a successful importer job created after the consumer drained. The timeout should allow for at least one additional importer cycle. These checks use the logs and Job status.
 
-See the [Helm LASS walkthrough](../helm/README.md#6-ingest-simulated-lass-alerts) for the existing manual ingestion process.
+Overall importer durations cover all collections configured for each invocation. Per-batch durations use the LASS collection and are normalized to 50,000 sources when the importer runs with `-v` and logs batch counts. With the standard Helm log level, the report uses overall importer durations.
+
+See the [Helm LASS walkthrough](../../helm/README.md#6-ingest-simulated-lass-alerts) for the existing manual ingestion process.

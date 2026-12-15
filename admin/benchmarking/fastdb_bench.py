@@ -26,7 +26,7 @@ def main(argv=None):
     """Run the benchmark and return the process exit status."""
     parser = argparse.ArgumentParser(
         prog="fastdb-bench",
-        description="Run a FASTDB ingestion benchmark and save logs and a run summary.",
+        description="Run a FASTDB ingestion benchmark and save logs, timing plots, and a summary.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--alerts", required=True, type=positive_int, help="number of alerts to generate")
@@ -44,25 +44,43 @@ def main(argv=None):
         benchmark = Benchmark(args, directory)
 
         print(f"Run artifacts: {directory}", flush=True)
+        exit_code = 0
         try:
             benchmark.run()
         except KeyboardInterrupt:
             benchmark.summary.update(status="interrupted", error="Interrupted by user.")
-            return 130
+            exit_code = 130
         except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError,
                 KeyError, StopIteration, yaml.YAMLError) as error:
             detail = str(error) or type(error).__name__
             benchmark.summary["error"] = detail
             print(f"fastdb-bench: {detail}", file=sys.stderr)
-            return 1
+            exit_code = 1
         finally:
-            # Attempt to write the summary even if the run fails or is interrupted.
-            benchmark.save_summary()
+            try:
+                if (directory / "source-importer").exists() and exit_code != 130:
+                    from performancestats import plot_run
+
+                    benchmark.summary.update(plot_run(directory, benchmark.summary.get("lass_collection")))
+                    if benchmark.summary["report_status"] == "unavailable":
+                        print(f"fastdb-bench: {benchmark.summary['report_reason']}", file=sys.stderr)
+                        exit_code = 1
+            except KeyboardInterrupt:
+                benchmark.summary["report_status"] = "interrupted"
+                exit_code = 130
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                detail = str(error) or type(error).__name__
+                benchmark.summary.update(report_status="failed", report_error=detail)
+                print(f"fastdb-bench: could not generate timing plots: {detail}", file=sys.stderr)
+                exit_code = 1
+            finally:
+                benchmark.save_summary()
     except OSError as error:
         print(f"fastdb-bench: {error}", file=sys.stderr)
         return 1
-    print(f"Ingestion observed. Raw logs and summary saved in {directory}.")
-    return 0
+    if exit_code == 0:
+        print(f"Ingestion observed. Logs, plots, and summary saved in {directory}.")
+    return exit_code
 
 
 if __name__ == "__main__":
