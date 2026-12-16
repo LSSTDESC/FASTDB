@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,7 +52,8 @@ def run_and_report(benchmark):
     try:
         from performancestats import plot_run
 
-        report = plot_run(benchmark.directory, benchmark.summary.get("lass_collection"))
+        report = plot_run(benchmark.directory, benchmark.summary.get("lass_collection"),
+                          alert_count=benchmark.args.alerts)
         benchmark.summary.update(report)
         if report["report_status"] == "unavailable":
             print(f"fastdb-bench: {report['report_reason']}", file=sys.stderr)
@@ -84,16 +86,27 @@ def main(argv=None):
     parser.add_argument("--namespace", required=True, help="namespace of the FASTDB installation")
     parser.add_argument("--timeout", type=positive_int, default=1200, help="benchmark timeout in seconds")
     parser.add_argument("--output-dir", type=Path, default=Path("benchmark-results"), help="parent directory for run results")
+    parser.add_argument("--run-name", help="name for the run directory and report title (default: generated)")
     args = parser.parse_args(argv)
     if args.batch_size is not None and args.batch_size > args.alerts:
         parser.error("--batch-size must be at most --alerts")
     if args.controlled_imports and args.batch_size is None:
         parser.error("--controlled-imports requires --batch-size")
+    if args.run_name is not None and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?", args.run_name):
+        parser.error("--run-name must be 1–40 lowercase letters, digits, or hyphens and start and end with a letter or digit")
+    if args.controlled_imports and args.run_name is not None:
+        jobs = (args.alerts + args.batch_size - 1) // args.batch_size
+        if len(f"source-importer-{args.run_name}-{jobs}") > 63:
+            parser.error("--run-name is too long for the controlled importer job names")
 
     try:
         # Give each invocation its own directory so earlier results stay available.
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        directory = Path(tempfile.mkdtemp(prefix="run-", dir=args.output_dir))
+        if args.run_name is None:
+            directory = Path(tempfile.mkdtemp(prefix="run-", dir=args.output_dir))
+        else:
+            directory = args.output_dir / args.run_name
+            directory.mkdir(mode=0o700)
 
         benchmark = Benchmark(args, directory)
 

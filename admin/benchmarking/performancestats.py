@@ -109,7 +109,7 @@ def _importer_runtimes(entries):
             yield float(match[1])
 
 
-def plot_run(directory, collection):
+def plot_run(directory, collection, alert_count=None):
     """Save a headless timing report for all broker batches and captured importer jobs."""
     broker_log = directory / "brokerconsumer-counts.log"
     broker = _consumer_batches(broker_log.read_text(encoding="utf-8")) if broker_log.exists() else []
@@ -135,10 +135,15 @@ def plot_run(directory, collection):
     figure = Figure(figsize=(12, 8), layout="constrained")
     FigureCanvasAgg(figure)
     broker_ax, store_ax, rate_ax, batch_ax = figure.subplots(2, 2).flat
-    figure.suptitle("FASTDB ingestion timings")
+    title = f"FASTDB ingestion timings · {directory.name}"
+    if alert_count is None and broker:
+        alert_count = sum(batch[0] for batch in broker)
+    if alert_count is not None:
+        title += f" · {alert_count:,} alerts"
+    figure.suptitle(title)
     broker_ax.set(title="Kafka → MongoDB", xlabel="Cumulative alerts handled",
                   ylabel="Batch duration (s, log scale)", yscale="log")
-    store_ax.set(title="MongoDB store time distribution", xlabel="Batch duration (s)", ylabel="Batches")
+    store_ax.set(title="Broker → MongoDB write times", xlabel="Batch duration (s)", ylabel="Batches")
     if broker:
         counts, parse, wrangle, store = zip(*broker)
         x = np.cumsum(counts)
@@ -154,7 +159,7 @@ def plot_run(directory, collection):
         visible = [duration for duration in store if duration <= cutoff]
         store_ax.hist(visible, bins=min(50, len(visible)), range=(0, upper))
         store_ax.set(xlim=(0, upper),
-                     title=f"MongoDB store time distribution (max: {max(store):.6g} s)",
+                     title=f"Broker → MongoDB write times\n{len(store):,} total batches · max: {max(store):.6g} s",
                      xlabel="Batch duration (s, through 99th percentile)")
     else:
         for axis in (broker_ax, store_ax):

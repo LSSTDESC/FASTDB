@@ -356,7 +356,9 @@ class Benchmark:
                             break
                         time.sleep(min(2, self.remaining()))
 
-                    active_job = f"source-importer-{self.directory.name}-{index}"
+                    # Temporary directory names may contain underscores, which Job names forbid.
+                    job_run_name = self.directory.name.replace("_", "-")
+                    active_job = f"source-importer-{job_run_name}-{index}"
                     self.kube("create", "job", active_job, "--from=cronjob/source-importer")
                     status = self.wait_for_controlled_job(active_job, saved)
                     job = active_job

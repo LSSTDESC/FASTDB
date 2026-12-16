@@ -70,6 +70,7 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 | `--namespace` | Required FASTDB namespace. |
 | `--timeout` | Time allowed for setup, publishing, and observing ingestion, in seconds. Defaults to 1,200 (20 minutes). Allow time for an importer job to start after MongoDB receives the last batch. |
 | `--output-dir` | Where to save results. Defaults to `benchmark-results` under your current directory. |
+| `--run-name` | Name for the results directory and report title, for example `kind-100k`. Use 1–40 lowercase letters, digits, or hyphens, starting and ending with a letter or digit. The directory must be new. If omitted, the CLI generates a name. |
 | `--cleanup` / `--no-cleanup` | Cleanup is on by default. Use `--no-cleanup` to keep the data or when the namespace has not opted in to deletion. |
 
 ### Compare equal-sized importer batches
