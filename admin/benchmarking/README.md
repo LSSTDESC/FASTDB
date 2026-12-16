@@ -40,7 +40,14 @@ The consumer must read the LASS topic `lass-topic` from the machine's Kafka port
 
 When rebuilding Kind, make sure the image tag built by Docker Compose matches the tag the local installer loads and the chart deploys. Their defaults can differ. Run the benchmark with an account that can read the FASTDB workloads and their logs and use `kubectl exec` in the namespace.
 
-Have the person responsible for the installation confirm that it uses test databases and that no other producer or FASTDB deployment uses its LASS topic. Start with the queue drained. Then opt that namespace in:
+Have the person responsible for the installation confirm that it uses test databases and that no other producer or FASTDB deployment uses its LASS topic. Start with the queue drained.
+
+**Set benchmark labels only on development installs reserved for synthetic alerts.** Keep both labels off production and shared staging namespaces. The labels record operator approval, so verify the target before adding either one.
+
+- `fastdb-benchmark=enabled` allows the CLI to publish synthetic alerts to this namespace. The benchmark requires it even with `--no-cleanup`.
+- `fastdb-benchmark-cleanup=enabled` allows the CLI to attempt deletion of the run's records after a successful benchmark. The benchmark label and the additional cleanup checks still apply. See [Cleanup](#cleanup).
+
+To allow publishing on the development namespace you checked:
 
 ```sh
 kubectl --context "$context" label namespace "$namespace" fastdb-benchmark=enabled
@@ -98,7 +105,7 @@ Open the run directory printed by the command:
 
 ## Cleanup
 
-Cleanup is on by default. It requires a second namespace label and checks that the importer and broker are set up only for LASS, raw alert caching is off, and the importer uses dedicated base processing versions. If the namespace has not opted in to cleanup, the default command stops before sending alerts. Apply the label only after reviewing the development installation:
+Cleanup is on by default. It checks that the importer and broker are set up only for LASS, raw alert caching is off, and the importer uses dedicated base processing versions. If the namespace has not opted in to cleanup, the default command stops before sending alerts. Use `--no-cleanup` to benchmark an approved development namespace while keeping its data. To opt a verified development installation in to deletion:
 
 ```sh
 kubectl --context "$context" label namespace "$namespace" fastdb-benchmark-cleanup=enabled
