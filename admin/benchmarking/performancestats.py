@@ -124,7 +124,7 @@ def plot_run(directory, collection):
     import_batches = []
     for _, _, entries in logs:
         job_times.extend(_importer_runtimes(entries))
-        import_batches.extend(_importer_batches(entries, collection))
+        import_batches.extend(batch for batch in _importer_batches(entries, collection) if batch[1] != 0)
 
     if not (broker or job_times or import_batches):
         return {
@@ -134,7 +134,7 @@ def plot_run(directory, collection):
 
     figure = Figure(figsize=(12, 8), layout="constrained")
     FigureCanvasAgg(figure)
-    broker_ax, store_ax, job_ax, batch_ax = figure.subplots(2, 2).flat
+    broker_ax, store_ax, rate_ax, batch_ax = figure.subplots(2, 2).flat
     figure.suptitle("FASTDB ingestion timings")
     broker_ax.set(title="Kafka → MongoDB", xlabel="Cumulative alerts handled",
                   ylabel="Batch duration (s, log scale)", yscale="log")
@@ -148,27 +148,48 @@ def plot_run(directory, collection):
             broker_ax.plot(x, positive_times, label=label,
                            marker="." if positive_times.count() == 1 else None)
         broker_ax.legend()
-        store_ax.hist(store, bins=min(50, len(store)))
+        cutoff = float(np.percentile(store, 99))
+        # Leave room to draw a histogram when every recorded duration is zero.
+        upper = cutoff if cutoff > 0 else 1e-6
+        visible = [duration for duration in store if duration <= cutoff]
+        store_ax.hist(visible, bins=min(50, len(visible)), range=(0, upper))
+        store_ax.set(xlim=(0, upper),
+                     title=f"MongoDB store time distribution (max: {max(store):.6g} s)",
+                     xlabel="Batch duration (s, through 99th percentile)")
     else:
         for axis in (broker_ax, store_ax):
             axis.text(0.5, 0.5, "No complete broker timings", ha="center", transform=axis.transAxes)
 
-    job_ax.set(title="Source importer runtime (all configured collections)",
-               xlabel="Completed importer invocation", ylabel="Duration (s)")
-    if job_times:
-        job_ax.plot(range(1, len(job_times) + 1), job_times, marker="o")
-    else:
-        job_ax.text(0.5, 0.5, "No overall importer timings", ha="center", transform=job_ax.transAxes)
-    job_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+    observing_hours = 10
+    rubin_target_millions = 7
+    rate_ax.set(title=f"Estimated Rubin daily capacity ({observing_hours}-hour night)",
+                ylabel="Million alerts per observing night")
+    if broker and job_times:
+        # Add the measured work at both stages, following the historical VM estimate.
+        active_seconds = sum(parse) + sum(wrangle) + sum(store) + sum(job_times)
+        if active_seconds > 0:
+            estimated_millions = sum(counts) / active_seconds * observing_hours * 3600 / 1e6
+            bars = rate_ax.bar(["This run", "Rubin target"], [estimated_millions, rubin_target_millions],
+                               color=["tab:blue", "tab:gray"])
+            rate_ax.bar_label(bars, fmt="%.2f", padding=3)
+            rate_ax.margins(y=0.15)
+    if not rate_ax.containers:
+        rate_ax.text(0.5, 0.5, "Requires broker and importer timings",
+                     ha="center", transform=rate_ax.transAxes)
 
-    batch_ax.set(title="MongoDB → PostgreSQL", xlabel="Importer batch",
-                 ylabel="Seconds per 50,000 sources")
-    normalized = [(index, 50000 * elapsed / count)
-                  for index, (elapsed, count) in enumerate(import_batches, 1) if count]
-    if normalized:
-        batch_ax.plot(*zip(*normalized), marker=".")
+    batch_ax.set(title="MongoDB → PostgreSQL", xlabel="Importer batch (labels show source counts)",
+                 ylabel="Batch duration (s)")
+    if import_batches:
+        durations, counts = zip(*import_batches)
+        indices = range(1, len(import_batches) + 1)
+        batch_ax.plot(indices, durations, marker=".")
+        batch_ax.margins(y=0.2)
+        for index, duration, count in zip(indices, durations, counts):
+            label = f"{count:,}" if count is not None else "n/a"
+            batch_ax.annotate(label, (index, duration), xytext=(0, 5),
+                              textcoords="offset points", ha="center", fontsize="small")
     else:
-        batch_ax.text(0.5, 0.5, "No per-batch source timings (requires verbose importer logs)",
+        batch_ax.text(0.5, 0.5, "No nonempty batches with verbose importer timings",
                       ha="center", wrap=True, transform=batch_ax.transAxes)
     batch_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
 
@@ -179,7 +200,7 @@ def plot_run(directory, collection):
         "report_file": output.name,
         "broker_timing_batches": len(broker),
         "importer_timed_invocations": len(job_times),
-        "importer_timing_batches": len(normalized),
+        "importer_timing_batches": len(import_batches),
     }
 
 

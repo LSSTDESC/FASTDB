@@ -76,7 +76,7 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 Open the run directory printed by the command:
 
 - `summary.json` gives the run status, counts, timing totals, and any error.
-- `ingestion-timings.pdf` shows broker decoding, preparation and storage times, and available importer timings. Overall importer times include every configured collection. Detailed LASS batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
+- `ingestion-timings.pdf` shows broker timings, actual import times for nonempty LASS batches, and estimated daily capacity against a target of 7 million alerts in a 10-hour observing night. The estimate divides the timed broker alert count by measured broker and importer work. It adds the stages as if they ran in sequence, excludes time waiting for the scheduled importer, and uses overall importer timings across all configured collections. Detailed batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
 - `alert-manifest.jsonl` lists the source and object IDs and Kafka location for each accepted message. Kafka acceptance confirms publishing. The normal run checks MongoDB store logs and a later successful importer job. It does not look up each source in PostgreSQL.
 - `lass.log`, `brokerconsumer.log`, `brokerconsumer-counts.log`, and `source-importer/` contain the logs used to diagnose a run. A failed run can still have logs and a partial report.
 
