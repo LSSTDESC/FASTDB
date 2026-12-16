@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import sys
+from uuid import UUID
 
 import db
 
@@ -28,10 +29,18 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
     """Validate the full run before deleting its records from either database."""
     require(db.dbhost == "postgres" and os.environ.get("MONGODB_HOST") == "mongodb",
             "Cleanup requires namespace-local databases.")
-    rows = [json.loads(line) for line in manifest]
+    rows = []
+    root_records = set()
+    for line in manifest:
+        record = json.loads(line)
+        if "rootid" in record:
+            root_records.add((record["diaobjectid"], UUID(record["rootid"])))
+        else:
+            rows.append(record)
     pairs = {row["diasourceid"]: row["diaobjectid"] for row in rows}
     sources = list(pairs)
-    objects = list(set(pairs.values()))
+    objects_set = set(pairs.values())
+    objects = list(objects_set)
     offsets = {(row["partition"], row["offset"]) for row in rows}
     require(len(rows) == len(sources) == len(objects) == len(offsets) == count and
             all(row["topic"] == "lass-topic" and row["run_id"] == run_id for row in rows),
@@ -110,7 +119,21 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
             WHERE diasourceid=ANY(%(sources)s) AND base_procver_id=%(version)s""", params)
         require(dict(pg_pairs) == pairs, "PostgreSQL source and object IDs do not match the manifest.")
 
-        # Delete dependent rows first. Shared root objects are outside this list.
+        # Before removing the objects, confirm each logged creation still maps to a run object.
+        candidate_roots = []
+        if root_records:
+            candidates = [(object_id, root_id) for object_id, root_id in root_records if object_id in objects_set]
+            if candidates:
+                object_ids, root_ids = zip(*candidates)
+                matching, _ = pg.execute("""
+                    SELECT DISTINCT d.rootid FROM diaobject d
+                      JOIN unnest(%(objects)s::bigint[], %(roots)s::uuid[]) AS created(object_id, root_id)
+                        ON d.diaobjectid=created.object_id AND d.rootid=created.root_id
+                     WHERE d.base_procver_id=%(version)s
+                """, {"objects": list(object_ids), "roots": list(root_ids), "version": versions["diaobject"]})
+                candidate_roots = [row[0] for row in matching]
+
+        # Delete dependent rows first so the root check sees only surviving references.
         for table, field, ids, version in (
             ("diasource_brokerinfo", "diasourceid", sources, "diasource"),
             ("diasource_extra", "diasourceid", sources, "diasource"),
@@ -121,8 +144,20 @@ def clean(manifest, run_id, count, collection, processing_version, broker, start
             pg.execute_nofetch(f"DELETE FROM {table} WHERE {field}=ANY(%(ids)s) AND base_procver_id=%(version)s",
                               {"ids": ids, "version": versions[version]})
             require(pg.cursor.rowcount == count, f"Unexpected PostgreSQL deletion count for {table}.")
+        removed_roots = 0
+        if candidate_roots:
+            pg.execute_nofetch("""
+                DELETE FROM root_diaobject r
+                 WHERE r.id=ANY(%(roots)s)
+                   AND NOT EXISTS (SELECT 1 FROM diaobject d WHERE d.rootid=r.id)
+                   AND NOT EXISTS (SELECT 1 FROM plannedspectra p WHERE p.root_diaobject_id=r.id)
+                   AND NOT EXISTS (SELECT 1 FROM wantedspectra w WHERE w.root_diaobject_id=r.id)
+            """, {"roots": candidate_roots})
+            removed_roots = pg.cursor.rowcount
         pg.commit()
         print(f"PostgreSQL committed deletion of {count} benchmark alerts and their scoped rows.", flush=True)
+        print(f"PostgreSQL deleted {removed_roots} of {len(candidate_roots)} verified new root objects.",
+              flush=True)
 
         # MongoDB is a separate write step. Log committed work for recovery.
         for name, field, ids, scope in mongo_targets:

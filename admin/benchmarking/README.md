@@ -93,6 +93,7 @@ Open the run directory printed by the command:
 - `summary.json` gives the run status, counts, timing totals, and any error.
 - `ingestion-timings.pdf` shows broker timings, actual import times for nonempty LASS batches, and estimated daily capacity against a target of 7 million alerts in a 10-hour observing night. The estimate divides the timed broker alert count by measured broker and importer work. It adds the stages as if they ran in sequence, excludes time waiting for the scheduled importer, and uses overall importer timings across all configured collections. Detailed batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
 - `alert-manifest.jsonl` lists the source and object IDs and Kafka location for each accepted message. Kafka acceptance confirms publishing. The normal run checks MongoDB store logs and a later successful importer job. It does not look up each source in PostgreSQL.
+- `created-roots.jsonl` lists roots that appeared during a controlled run and were linked to its objects afterward. The CLI reads the starting root IDs after pausing the importer and checks the run's object-to-root links before restoring the schedule.
 - `lass.log`, `brokerconsumer.log`, `brokerconsumer-counts.log`, and `source-importer/` contain the logs used to diagnose a run. A failed run can still have logs and a partial report.
 
 ## Cleanup
@@ -104,6 +105,6 @@ kubectl --context "$context" label namespace "$namespace" fastdb-benchmark-clean
 fastdb-bench --alerts 10 --context "$context" --namespace "$namespace"
 ```
 
-After a successful run and report, the tool checks the exact source and object IDs in the manifest against stored records. It also checks the importer checkpoint, which records how far it has read, and looks for references from outside the run. It then removes the matching records from PostgreSQL and MongoDB and writes progress to `cleanup.log`. It keeps the logs, plots, manifest, Kafka messages, and shared root objects. Database space can be reused after deletion. The Docker disk image may stay the same size.
+After a successful run and report, the tool checks the exact source and object IDs in the manifest against stored records. It also checks the importer checkpoint, which records how far it has read, and looks for references from outside the run. It then removes the matching records from PostgreSQL and MongoDB and writes progress to `cleanup.log`. In controlled mode, it also removes roots that were absent from the starting snapshot, are linked to the run's objects, and have no references after those objects are removed. Run controlled imports on a development installation where the benchmark is the only writer creating roots. Standard scheduled runs preserve all root objects. The logs, plots, manifests, and Kafka messages are preserved. Database space can be reused after deletion. The Docker disk image may stay the same size.
 
 PostgreSQL and MongoDB commit separately. If cleanup fails, inspect `summary.json` and `cleanup.log` before taking further action. Starting another benchmark publishes a new set of alerts.

@@ -12,6 +12,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from uuid import UUID
 
 import yaml
 
@@ -128,13 +129,14 @@ class Benchmark:
         require(collection in collections,
                 "The source-importer CronJob must import the LASS collection.")
         if self.args.controlled_imports:
-            require(collections == [collection] and "-s" in command and
-                    command.index("-s") + 1 < len(command) and
+            require(collections == [collection] and "-s" in command and "-o" in command and
+                    command.index("-s") + 1 < len(command) and command.index("-o") + 1 < len(command) and
                     any(flag in command for flag in ("-v", "--verbose")) and
                     not any(arg in {"-b", "--batchmins", "--t1", "-d", "--debug-just-read-mongo"}
                             or arg.startswith(("--batchmins=", "--t1=")) for arg in command),
                     "Controlled imports require a verbose LASS-only importer with its normal, unsplit import window.")
             self.controlled_source_version = command[command.index("-s") + 1]
+            self.controlled_object_version = command[command.index("-o") + 1]
             for permission in (("patch", "cronjobs.batch/source-importer"), ("create", "jobs.batch"),
                                ("delete", "jobs.batch"), ("create", "pods", "--subresource=exec")):
                 self.kube("auth", "can-i", *permission)
@@ -327,6 +329,7 @@ class Benchmark:
                       for job in self.importer_jobs().values()):
                 time.sleep(min(2, self.remaining()))
 
+            baseline_roots = {str(UUID(root_id)) for root_id, in self.read_root_snapshot()}
             inode, offset = map(int, self.count_log_stat())
             saved = set()
             self.completed_job_logs = set()
@@ -367,6 +370,7 @@ class Benchmark:
                     self.summary["controlled_imports"].append({"job": job, "sources": size})
                     self.summary.update(importer_job=job, importer_job_started_at=status.get("startTime"),
                                         importer_job_completed_at=status["completionTime"])
+            self.save_created_roots(manifest, baseline_roots)
         finally:
             # Use a separate command budget so expiry of --timeout cannot prevent restoration.
             recovery = [*self.kubectl, "--request-timeout=15s"]
@@ -457,16 +461,69 @@ print(rows[0][0])
                 self.cleanup_config_version and self.resource("cronjob", "source-importer")["spec"] ==
                 self.cleanup_importer_spec, "Ingestion configuration changed after preflight.")
         worker = Path(__file__).with_name("fastdb_bench_cleanup.py").read_text(encoding="utf-8")
-        # Use the shell pod's database access and pass the exact run IDs on stdin.
-        with (self.directory / "alert-manifest.jsonl").open(encoding="utf-8") as manifest, \
+        # Use the shell pod's database access and pass both manifests on stdin.
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as cleanup_input, \
              (self.directory / "cleanup.log").open("w", encoding="utf-8") as output:
+            names = ["alert-manifest.jsonl"]
+            if self.args.controlled_imports and self.summary.get("created_root_manifest"):
+                names.append(self.summary["created_root_manifest"])
+            for name in names:
+                path = self.directory / name
+                if path.exists():
+                    with path.open(encoding="utf-8") as entries:
+                        shutil.copyfileobj(entries, cleanup_input)
+            cleanup_input.seek(0)
             subprocess.run(
                 [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", worker,
                  self.directory.name, str(self.args.alerts), self.cleanup_collection, self.cleanup_version,
                  self.cleanup_broker, self.summary["producer_started_at"], self.summary["consumer_drained_at"]],
-                stdin=manifest, stdout=output, stderr=subprocess.PIPE, text=True, check=True, timeout=300,
+                stdin=cleanup_input, stdout=output, stderr=subprocess.PIPE, text=True, check=True, timeout=300,
             )
         self.summary["cleanup_status"] = "completed"
+
+    def read_root_snapshot(self, object_ids=None):
+        """Read all root IDs before publishing, or only the run's links afterward."""
+        query = """
+import json, sys
+import db, util
+ids = json.load(sys.stdin)
+version = util.base_procver_id(sys.argv[1], "diaobject") if ids is not None else None
+with db.DBCon() as conn:
+    conn.execute_nofetch("SET TRANSACTION READ ONLY")
+    if ids is None:
+        rows, _ = conn.execute("SELECT id FROM root_diaobject")
+    else:
+        rows, _ = conn.execute(
+            "SELECT diaobjectid, rootid FROM diaobject "
+            "WHERE base_procver_id=%(version)s AND diaobjectid=ANY(%(ids)s)",
+            {"version": version, "ids": ids},
+        )
+print(json.dumps(rows, default=str))
+"""
+        result = subprocess.run(
+            [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", query,
+             self.controlled_object_version],
+            input=json.dumps(object_ids), capture_output=True, text=True, check=True,
+            timeout=min(120, self.remaining()),
+        )
+        return json.loads(result.stdout)
+
+    def save_created_roots(self, manifest, baseline_roots):
+        """Save only run-linked roots that appeared during the controlled import."""
+        with manifest.open(encoding="utf-8") as entries:
+            object_ids = {json.loads(line)["diaobjectid"] for line in entries}
+        linked = self.read_root_snapshot(sorted(object_ids))
+        require(len(linked) == len(object_ids) and {object_id for object_id, _ in linked} == object_ids,
+                "The root snapshot does not contain exactly the benchmark's objects.")
+        created = {(object_id, str(UUID(root_id))) for object_id, root_id in linked if root_id}
+        created = {(object_id, root_id) for object_id, root_id in created if root_id not in baseline_roots}
+        self.summary["created_root_records"] = len(created)
+        if created:
+            path = self.directory / "created-roots.jsonl"
+            with path.open("w", encoding="utf-8") as output:
+                for object_id, root_id in sorted(created):
+                    output.write(json.dumps({"diaobjectid": object_id, "rootid": root_id}) + "\n")
+            self.summary["created_root_manifest"] = path.name
 
     def save_summary(self):
         """Write the final status and timing metadata to the run directory."""
