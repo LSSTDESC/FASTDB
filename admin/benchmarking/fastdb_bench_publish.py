@@ -27,13 +27,13 @@ def ensure_broker():
         subprocess.run(["docker", "start", "lassbroker"], check=True)
 
 
-def publish(count, batch_size, manifest_path):
+def publish(count, batch_size, manifest_path, append=False):
     """Write one JSON line per successful delivery, including during partial runs."""
     schema = (10, 0)
     serialize = _alert_serializer(avro=True, schema_ver=schema)
     acknowledged = 0
     failed = 0
-    with manifest_path.open("x", encoding="utf-8", buffering=1) as manifest:
+    with manifest_path.open("a" if append else "x", encoding="utf-8", buffering=1) as manifest:
         def acknowledge(source_id, object_id, error, message):
             """Record the location Kafka assigned to one accepted alert."""
             nonlocal acknowledged, failed
@@ -82,8 +82,9 @@ def main():
     parser.add_argument("count", type=int)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("-b", "--batch-size", type=int)
+    parser.add_argument("--append", action="store_true")
     args = parser.parse_args()
-    publish(args.count, args.batch_size or args.count, args.manifest)
+    publish(args.count, args.batch_size or args.count, args.manifest, append=args.append)
 
 
 if __name__ == "__main__":

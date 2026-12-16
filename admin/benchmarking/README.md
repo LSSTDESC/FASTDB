@@ -65,11 +65,25 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 | --- | --- |
 | `--alerts` | Required number of alerts. Must be positive. |
 | `--batch-size` | Optional number of alerts LASS generates before each send. Must be between 1 and `--alerts`. If omitted, LASS generates the whole run before sending. |
+| `--controlled-imports` | Pause scheduled imports and run one importer job per publish batch. Requires `--batch-size`. |
 | `--context` | Cluster and account. Defaults to the context literally named `default`. |
 | `--namespace` | Required FASTDB namespace. |
 | `--timeout` | Time allowed for setup, publishing, and observing ingestion, in seconds. Defaults to 1,200 (20 minutes). Allow time for an importer job to start after MongoDB receives the last batch. |
 | `--output-dir` | Where to save results. Defaults to `benchmark-results` under your current directory. |
 | `--cleanup` / `--no-cleanup` | Cleanup is on by default. Use `--no-cleanup` to keep the data or when the namespace has not opted in to deletion. |
+
+### Compare equal-sized importer batches
+
+Run 100,000 alerts as ten 10,000-source importer jobs:
+
+```sh
+fastdb-bench --alerts 100000 --batch-size 10000 --controlled-imports \
+  --context "$context" --namespace "$namespace" --timeout 43200
+```
+
+Start with a drained Kafka queue and no pending imports in MongoDB. The CLI pauses the regular schedule, waits for any active scheduled job, and starts one job after each batch reaches MongoDB. It verifies the job's source count and checks the exact source IDs in PostgreSQL before sending the next batch. This mode requires a verbose LASS-only importer with no separate import-window splitting, and permission to patch the schedule, create and delete jobs, and run commands in the FASTDB shell pod. Use it only on your development installation. If that namespace has not opted in to cleanup, add `--no-cleanup`.
+
+The CLI restores the original schedule when it exits and cancels its active job if the run stops early. After a forced process kill or lost cluster connection, check whether the schedule is still paused before running again.
 
 ## 4. Read the results
 

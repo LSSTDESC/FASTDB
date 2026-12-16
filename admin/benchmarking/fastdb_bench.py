@@ -76,6 +76,8 @@ def main(argv=None):
     )
     parser.add_argument("--alerts", required=True, type=positive_int, help="number of alerts to generate")
     parser.add_argument("--batch-size", type=positive_int, help="number of alerts LASS generates before each publish")
+    parser.add_argument("--controlled-imports", action="store_true",
+                        help="run and verify one importer job per publish batch before sending the next batch")
     parser.add_argument("--cleanup", action=argparse.BooleanOptionalAction, default=True,
                         help="delete this run's ingested alerts from an approved Kubernetes installation")
     parser.add_argument("--context", default="default", help="Kubernetes context for the FASTDB installation")
@@ -85,6 +87,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.batch_size is not None and args.batch_size > args.alerts:
         parser.error("--batch-size must be at most --alerts")
+    if args.controlled_imports and args.batch_size is None:
+        parser.error("--controlled-imports requires --batch-size")
 
     try:
         # Give each invocation its own directory so earlier results stay available.

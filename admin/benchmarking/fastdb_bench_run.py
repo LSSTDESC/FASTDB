@@ -127,6 +127,17 @@ class Benchmark:
         collections = command[command.index("-c") + 1:command.index("-o")]
         require(collection in collections,
                 "The source-importer CronJob must import the LASS collection.")
+        if self.args.controlled_imports:
+            require(collections == [collection] and "-s" in command and
+                    command.index("-s") + 1 < len(command) and
+                    any(flag in command for flag in ("-v", "--verbose")) and
+                    not any(arg in {"-b", "--batchmins", "--t1", "-d", "--debug-just-read-mongo"}
+                            or arg.startswith(("--batchmins=", "--t1=")) for arg in command),
+                    "Controlled imports require a verbose LASS-only importer with its normal, unsplit import window.")
+            self.controlled_source_version = command[command.index("-s") + 1]
+            for permission in (("patch", "cronjobs.batch/source-importer"), ("create", "jobs.batch"),
+                               ("delete", "jobs.batch"), ("create", "pods", "--subresource=exec")):
+                self.kube("auth", "can-i", *permission)
         if self.args.cleanup:
             versions = {command[command.index(flag) + 1] for flag in ("-o", "-p", "-s", "-f") if flag in command}
             require(set(config["brokers"]) == {"lass"} and not broker.get("cache_alerts") and
@@ -280,6 +291,137 @@ class Benchmark:
                         except ProcessLookupError:
                             pass
 
+    def ingest_controlled(self, manifest):
+        """Pause the CronJob, then publish and import one batch at a time."""
+        (self.directory / "source-importer").mkdir()
+        cron = self.resource("cronjob", "source-importer")
+        require(not cron["spec"].get("suspend"), "The source-importer CronJob is already paused.")
+        uid = cron["metadata"]["uid"]
+        annotation = "fastdb-benchmark-run"
+        annotations = cron["metadata"].get("annotations", {})
+        require(annotation not in annotations, "Another controlled run holds the importer schedule.")
+        suspend = [
+            {"op": "test", "path": "/metadata/resourceVersion", "value": cron["metadata"]["resourceVersion"]},
+            {"op": "add", "path": "/spec/suspend", "value": True},
+        ]
+        if "annotations" not in cron["metadata"]:
+            suspend.append({"op": "add", "path": "/metadata/annotations", "value": {}})
+        suspend.append({"op": "add", "path": f"/metadata/annotations/{annotation}", "value": self.directory.name})
+        restore = [
+            {"op": "test", "path": "/metadata/uid", "value": uid},
+            {"op": "test", "path": f"/metadata/annotations/{annotation}", "value": self.directory.name},
+            {"op": "test", "path": "/spec/suspend", "value": True},
+            {"op": "remove", "path": f"/metadata/annotations/{annotation}"},
+        ]
+        if "suspend" in cron["spec"]:
+            restore.append({"op": "replace", "path": "/spec/suspend", "value": cron["spec"]["suspend"]})
+        else:
+            restore.append({"op": "remove", "path": "/spec/suspend"})
+
+        active_job = None
+        try:
+            self.kube("patch", "cronjob", "source-importer", "--type=json", "-p", json.dumps(suspend))
+            # Suspending prevents new scheduled jobs. Let existing ones finish.
+            while any(not any(c["type"] in {"Complete", "Failed"} and c["status"] == "True"
+                              for c in job.get("status", {}).get("conditions", []))
+                      for job in self.importer_jobs().values()):
+                time.sleep(min(2, self.remaining()))
+
+            inode, offset = map(int, self.count_log_stat())
+            saved = set()
+            self.completed_job_logs = set()
+            self.summary.update(producer_seconds=0, controlled_imports=[], producer_commands=[],
+                                producer_started_at=utc_now())
+            manifest.touch(exist_ok=False)
+            with (self.directory / "lass.log").open("w", encoding="utf-8") as output, \
+                 manifest.open("rb") as entries:
+                for index, start in enumerate(range(0, self.args.alerts, self.args.batch_size), 1):
+                    size = min(self.args.batch_size, self.args.alerts - start)
+                    command = [*self.lass_command, str(size), str(manifest), "--append"]
+                    self.summary["producer_commands"].append(command)
+                    started = time.monotonic()
+                    result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT,
+                                            timeout=self.remaining())
+                    self.summary["producer_seconds"] += round(time.monotonic() - started, 3)
+                    self.summary["producer_exit_code"] = result.returncode
+                    require(result.returncode == 0, "LASS publishing failed. See lass.log.")
+                    ids = [json.loads(line)["diasourceid"] for line in entries]
+                    require(len(ids) == len(set(ids)) == size, "Batch manifest does not match the published count.")
+                    while True:
+                        count = self.capture_consumer(inode, offset)
+                        self.summary["consumer_messages_stored"] = count
+                        require(count <= start + size, "Unexpected extra LASS traffic during the run.")
+                        if count == start + size:
+                            self.summary["consumer_drained_at"] = utc_now()
+                            break
+                        time.sleep(min(2, self.remaining()))
+
+                    active_job = f"source-importer-{self.directory.name}-{index}"
+                    self.kube("create", "job", active_job, "--from=cronjob/source-importer")
+                    status = self.wait_for_controlled_job(active_job, saved)
+                    job = active_job
+                    active_job = None
+                    self.verify_controlled_batch(job, ids)
+                    self.summary["controlled_imports"].append({"job": job, "sources": size})
+                    self.summary.update(importer_job=job, importer_job_started_at=status.get("startTime"),
+                                        importer_job_completed_at=status["completionTime"])
+        finally:
+            # Use a separate command budget so expiry of --timeout cannot prevent restoration.
+            recovery = [*self.kubectl, "--request-timeout=15s"]
+            try:
+                if active_job is not None:
+                    subprocess.run([*recovery, "delete", "job", active_job, "--ignore-not-found",
+                                    "--cascade=foreground", "--timeout=15s"],
+                                   check=True, capture_output=True, text=True, timeout=20)
+            finally:
+                live = subprocess.run([*recovery, "get", "cronjob", "source-importer", "-o", "json"],
+                                      check=True, capture_output=True, text=True, timeout=20)
+                if json.loads(live.stdout)["metadata"].get("annotations", {}).get(annotation) == self.directory.name:
+                    subprocess.run([*recovery, "patch", "cronjob", "source-importer", "--type=json", "-p",
+                                    json.dumps(restore)], check=True, capture_output=True, text=True, timeout=20)
+                    self.summary["importer_schedule_restored"] = True
+
+    def wait_for_controlled_job(self, name, saved):
+        """Collect the job's logs and return only after Kubernetes reports success."""
+        while True:
+            status = self.resource("job", name).get("status", {})
+            self.save_importer_logs({name}, saved)
+            require(not any(c["type"] == "Failed" and c["status"] == "True"
+                            for c in status.get("conditions", [])), f"Importer job {name} failed.")
+            if name in self.completed_job_logs and status.get("completionTime"):
+                return status
+            time.sleep(min(2, self.remaining()))
+
+    def verify_controlled_batch(self, job, ids):
+        """Check the job's imported count and verify all its source IDs in PostgreSQL."""
+        reported = []
+        for path in (self.directory / "source-importer").glob(f"{job}-*.log"):
+            if not path.name.endswith(".previous.log"):
+                reported.extend(re.findall(r"Overall, imported .*? object positions, (\d+) sources,",
+                                           path.read_text(encoding="utf-8")))
+        require(reported == [str(len(ids))], f"Importer job {job} did not report exactly {len(ids)} sources.")
+        # Run a read-only query through the existing FASTDB shell pod.
+        query = """
+import json, sys
+import db, util
+ids = json.load(sys.stdin)
+version = util.base_procver_id(sys.argv[1], "diasource")
+with db.DBCon() as conn:
+    conn.execute_nofetch("SET TRANSACTION READ ONLY")
+    rows, _ = conn.execute(
+        "SELECT count(*) FROM diasource WHERE base_procver_id=%(version)s AND diasourceid=ANY(%(ids)s)",
+        {"version": version, "ids": ids},
+    )
+print(rows[0][0])
+"""
+        result = subprocess.run(
+            [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", query,
+             self.controlled_source_version],
+            input=json.dumps(ids), capture_output=True, text=True, check=True,
+            timeout=min(30, self.remaining()),
+        )
+        require(result.stdout.strip() == str(len(ids)), f"Importer job {job} is missing batch IDs in PostgreSQL.")
+
     def run(self):
         """Hold the LASS lock through preflight, publishing, and log collection."""
         # LASS uses a fixed host port and topic, so the lock is per host.
@@ -290,11 +432,14 @@ class Benchmark:
                 raise BenchmarkError("Another benchmark on this host is using LASS.") from None
             self.preflight()
             manifest = self.directory / "alert-manifest.jsonl"
-            lass = [*self.lass_command, str(self.args.alerts), str(manifest)]
-            if self.args.batch_size is not None:
-                lass.extend(["-b", str(self.args.batch_size)])
-            self.summary["producer_command"] = lass
-            self.ingest(lass)
+            if self.args.controlled_imports:
+                self.ingest_controlled(manifest)
+            else:
+                lass = [*self.lass_command, str(self.args.alerts), str(manifest)]
+                if self.args.batch_size is not None:
+                    lass.extend(["-b", str(self.args.batch_size)])
+                self.summary["producer_command"] = lass
+                self.ingest(lass)
             self.summary["status"] = "completed"
 
     def cleanup(self):
