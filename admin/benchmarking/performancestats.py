@@ -249,12 +249,13 @@ def plot_run(directory, collection, alert_count=None):
                               marker=[(-1, -0.5), (1, 0.5)], markersize=8,
                               transform=axis.transAxes)
 
-        batch_ax.plot(indices, totals, color="tab:blue", marker=".", label="Total")
+        total_line, = batch_ax.plot(indices, totals, color="tab:blue", marker=".", label="Total")
         if has_write_timings:
-            batch_ax.plot(indices, compute, "--", color="tab:green", marker=".", label="Compute and reads")
+            compute_line, = batch_ax.plot(indices, compute, "--", color="tab:green", marker=".",
+                                          label="Compute and reads")
             write_line, = write_ax.plot(indices, writes, "--", color="tab:orange", marker=".",
                                         label="Logged writes")
-            batch_ax.legend(handles=[*batch_ax.lines[-2:], write_line], fontsize="small")
+            batch_ax.legend(handles=[total_line, compute_line, write_line], fontsize="small")
         batch_ax.margins(y=0.2)
         for index, batch in zip(indices, import_batches):
             label = f"{batch.sources:,}" if batch.sources is not None else "n/a"
