@@ -98,10 +98,12 @@ The CLI restores the original schedule when it exits and cancels its active job 
 Open the run directory printed by the command:
 
 - `summary.json` gives the run status, counts, timing totals, and any error.
-- `ingestion-timings.pdf` shows broker timings, actual import times for nonempty LASS batches, and estimated daily capacity against a target of 7 million alerts in a 10-hour observing night. The estimate divides the timed broker alert count by measured broker and importer work. It adds the stages as if they ran in sequence, excludes time waiting for the scheduled importer, and uses overall importer timings across all configured collections. Detailed batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
+- `ingestion-timings.pdf` shows broker timings, actual import times for nonempty LASS batches, and estimated capacity for a 10-hour observing night. It also shows the estimated hours needed to process 7 million alerts against that 10-hour window. Both estimates divide the timed broker alert count by measured broker and importer work. They add the stages as if they ran in sequence, exclude time waiting for the scheduled importer, and use overall importer timings across all configured collections. Detailed batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
 - `alert-manifest.jsonl` lists the source and object IDs and Kafka location for each accepted message. Kafka acceptance confirms publishing. The normal run checks MongoDB store logs and a later successful importer job. It does not look up each source in PostgreSQL.
 - `created-roots.jsonl` lists roots that appeared during a controlled run and were linked to its objects afterward. The CLI reads the starting root IDs after pausing the importer and checks the run's object-to-root links before restoring the schedule.
 - `lass.log`, `brokerconsumer.log`, `brokerconsumer-counts.log`, and `source-importer/` contain the logs used to diagnose a run. A failed run can still have logs and a partial report.
+
+The dashed importer lines estimate time spent in logged write stages (inserts, updates, cutout storage, and commits) and the remaining time. The remaining time includes computation, reads, and work the log does not separate, such as copying reads into temporary tables.
 
 ## Cleanup
 

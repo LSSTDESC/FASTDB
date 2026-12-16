@@ -3,6 +3,7 @@
 import datetime as dt
 from pathlib import Path
 import re
+from typing import NamedTuple, Optional
 
 import matplotlib.pyplot as plt
 from matplotlib import ticker
@@ -19,6 +20,14 @@ _LOG_ENTRY = re.compile(
 _IMPORT_TIME = re.compile(r"Time to import: (\d+(?:\.\d+)?) seconds")
 _SOURCE_COUNT = re.compile(r"\.\.\.inserted (\d+) sources\b")
 _STAGED_COUNT = re.compile(r"\.\.\.wrote (\d+) rows to temp_diasource_import\b")
+_WRITE_STEPS = ("inserting ", "upserting ", "committing ", "commiting ",
+                "updating diasource_import_time", "aggregating cutouts to mongo")
+
+
+class ImporterBatch(NamedTuple):
+    duration: float
+    sources: Optional[int]
+    write: Optional[float]
 
 
 def _consumer_batches(text):
@@ -63,7 +72,7 @@ def _importer_entries(text):
 
 
 def _importer_batches(entries, collection=None):
-    """Yield durations and source counts for finished batches in the selected collection."""
+    """Yield completed batches with timing for explicitly logged write steps."""
     current_collection = None
     start = None
     for timestamp, message in entries:
@@ -73,7 +82,13 @@ def _importer_batches(entries, collection=None):
         elif message.startswith("Importing from ") and " to " in message:
             start = timestamp if collection is None or current_collection == collection else None
             inserted = staged = None
+            write_start = write_seconds = None
         elif start is not None:
+            # Each write marker describes the work up to the next log entry.
+            if write_start is not None:
+                write_seconds = (write_seconds or 0) + (timestamp - write_start).total_seconds()
+            step = message.lstrip(" .").lower()
+            write_start = timestamp if step.startswith(_WRITE_STEPS) else None
             sources = _SOURCE_COUNT.search(message)
             rows = _STAGED_COUNT.search(message)
             if sources:
@@ -81,23 +96,24 @@ def _importer_batches(entries, collection=None):
             if rows:
                 staged = int(rows[1])
             if message == "Done.":
-                yield (timestamp - start).total_seconds(), inserted if inserted is not None else staged
+                yield ImporterBatch((timestamp - start).total_seconds(),
+                                    inserted if inserted is not None else staged, write_seconds)
                 start = None
 
 
 def parse_sourceimporter_batch(text, batchlength_s=5*60):
     """Return a completed batch's duration scaled to 50,000 imported sources."""
     # Retain the historical signature. The elapsed time comes from log timestamps.
-    elapsed, count = next(_importer_batches(_importer_entries(text)), (0, 0))
-    return 50000 * elapsed / count if count else 0
+    batch = next(_importer_batches(_importer_entries(text)), None)
+    return 50000 * batch.duration / batch.sources if batch and batch.sources else 0
 
 
 def parse_sourceimporter_logs(filename):
     """Return overall importer runtime and normalized durations for completed batches."""
     entries = list(_importer_entries(Path(filename).read_text(encoding="utf-8")))
     total = next(_importer_runtimes(reversed(entries)), None)
-    batches = [50000 * elapsed / count if count else 0
-               for elapsed, count in _importer_batches(entries)]
+    batches = [50000 * batch.duration / batch.sources if batch.sources else 0
+               for batch in _importer_batches(entries)]
     return total, batches
 
 
@@ -124,7 +140,7 @@ def plot_run(directory, collection, alert_count=None):
     import_batches = []
     for _, _, entries in logs:
         job_times.extend(_importer_runtimes(entries))
-        import_batches.extend(batch for batch in _importer_batches(entries, collection) if batch[1] != 0)
+        import_batches.extend(batch for batch in _importer_batches(entries, collection) if batch.sources != 0)
 
     if not (broker or job_times or import_batches):
         return {
@@ -134,7 +150,11 @@ def plot_run(directory, collection, alert_count=None):
 
     figure = Figure(figsize=(12, 8), layout="constrained")
     FigureCanvasAgg(figure)
-    broker_ax, store_ax, rate_ax, batch_ax = figure.subplots(2, 2).flat
+    panels = figure.subplot_mosaic(
+        [["broker", "store"], [[["rate", "duration"]], "batch"]],
+    )
+    broker_ax, store_ax = panels["broker"], panels["store"]
+    rate_ax, duration_ax, batch_ax = panels["rate"], panels["duration"], panels["batch"]
     title = f"FASTDB ingestion timings · {directory.name}"
     if alert_count is None and broker:
         alert_count = sum(batch[0] for batch in broker)
@@ -167,36 +187,85 @@ def plot_run(directory, collection, alert_count=None):
 
     observing_hours = 10
     rubin_target_millions = 7
-    rate_ax.set(title=f"Estimated Rubin daily capacity ({observing_hours}-hour night)",
-                ylabel="Million alerts per observing night")
+    rate_ax.set(title=f"Capacity in {observing_hours} hours", ylabel="Million alerts")
+    duration_ax.set(title=f"Time for {rubin_target_millions}M alerts", ylabel="Hours")
+    rate_ax.axhline(rubin_target_millions, color="tab:gray", linestyle="--",
+                    label=f"Rubin target ({rubin_target_millions}M)")
+    duration_ax.axhline(observing_hours, color="tab:gray", linestyle="--",
+                        label=f"Observing window ({observing_hours} h)")
+    rate_ax.legend(fontsize="small")
     if broker and job_times:
         # Add the measured work at both stages, following the historical VM estimate.
-        active_seconds = sum(parse) + sum(wrangle) + sum(store) + sum(job_times)
-        if active_seconds > 0:
-            estimated_millions = sum(counts) / active_seconds * observing_hours * 3600 / 1e6
-            bars = rate_ax.bar(["This run", "Rubin target"], [estimated_millions, rubin_target_millions],
-                               color=["tab:blue", "tab:gray"])
+        broker_seconds = sum(parse) + sum(wrangle) + sum(store)
+        importer_seconds = sum(job_times)
+        active_seconds = broker_seconds + importer_seconds
+        timed_alerts = sum(counts)
+        if active_seconds > 0 and timed_alerts > 0:
+            millions_per_hour = timed_alerts / active_seconds * 3600 / 1e6
+            estimated_millions = millions_per_hour * observing_hours
+            bars = rate_ax.bar(["This run"], [estimated_millions], width=0.5)
             rate_ax.bar_label(bars, fmt="%.2f", padding=3)
             rate_ax.margins(y=0.15)
+            hours_scale = rubin_target_millions * 1e6 / timed_alerts / 3600
+            broker_hours = broker_seconds * hours_scale
+            importer_hours = importer_seconds * hours_scale
+            duration_ax.bar(["This run"], [broker_hours], width=0.5, color="tab:blue",
+                            label=f"Broker → MongoDB ({broker_hours:.1f} h)")
+            bars = duration_ax.bar(["This run"], [importer_hours], width=0.5, bottom=broker_hours,
+                                   color="tab:orange", label=f"MongoDB → PostgreSQL ({importer_hours:.1f} h)")
+            duration_ax.bar_label(bars, labels=[f"{broker_hours + importer_hours:.1f} h"], padding=3)
+            duration_ax.margins(y=0.3)
+    duration_ax.legend(fontsize="x-small")
     if not rate_ax.containers:
-        rate_ax.text(0.5, 0.5, "Requires broker and importer timings",
-                     ha="center", transform=rate_ax.transAxes)
+        for axis in (rate_ax, duration_ax):
+            axis.text(0.5, 0.5, "Requires broker and importer timings",
+                      ha="center", transform=axis.transAxes)
 
-    batch_ax.set(title="MongoDB → PostgreSQL", xlabel="Importer batch (labels show source counts)",
-                 ylabel="Batch duration (s)")
+    write_ax = batch_ax
     if import_batches:
-        durations, counts = zip(*import_batches)
         indices = range(1, len(import_batches) + 1)
-        batch_ax.plot(indices, durations, marker=".")
+        totals = [batch.duration for batch in import_batches]
+        writes = [batch.write if batch.write is not None else np.nan for batch in import_batches]
+        compute = [batch.duration - batch.write if batch.write is not None else np.nan
+                   for batch in import_batches]
+        has_write_timings = any(batch.write is not None for batch in import_batches)
+        if has_write_timings:
+            low_max = max(np.nanmax(writes), 0.001)
+            high_min = min(min(totals), np.nanmin(compute))
+            # Keep the ordinary axis when a break would hide any measured point.
+            if low_max * 3 < high_min:
+                grid = batch_ax.get_subplotspec().subgridspec(2, 1, height_ratios=[2, 1], hspace=0.08)
+                batch_ax.remove()
+                batch_ax = figure.add_subplot(grid[0])
+                write_ax = figure.add_subplot(grid[1], sharex=batch_ax)
+                write_ax.set_ylim(0, low_max * 1.2)
+                high_padding = max((max(totals) - high_min) * 0.15, high_min * 0.02)
+                batch_ax.set_ylim(max(high_min * 0.8, high_min - high_padding), max(totals) + high_padding)
+                batch_ax.spines["bottom"].set_visible(False)
+                write_ax.spines["top"].set_visible(False)
+                batch_ax.tick_params(axis="x", bottom=False, labelbottom=False)
+                for axis, y in ((batch_ax, 0), (write_ax, 1)):
+                    axis.plot([0, 1], [y, y], linestyle="none", color="black", clip_on=False,
+                              marker=[(-1, -0.5), (1, 0.5)], markersize=8,
+                              transform=axis.transAxes)
+
+        batch_ax.plot(indices, totals, color="tab:blue", marker=".", label="Total")
+        if has_write_timings:
+            batch_ax.plot(indices, compute, "--", color="tab:green", marker=".", label="Compute and reads")
+            write_line, = write_ax.plot(indices, writes, "--", color="tab:orange", marker=".",
+                                        label="Logged writes")
+            batch_ax.legend(handles=[*batch_ax.lines[-2:], write_line], fontsize="small")
         batch_ax.margins(y=0.2)
-        for index, duration, count in zip(indices, durations, counts):
-            label = f"{count:,}" if count is not None else "n/a"
-            batch_ax.annotate(label, (index, duration), xytext=(0, 5),
+        for index, batch in zip(indices, import_batches):
+            label = f"{batch.sources:,}" if batch.sources is not None else "n/a"
+            batch_ax.annotate(label, (index, batch.duration), xytext=(0, 5),
                               textcoords="offset points", ha="center", fontsize="small")
     else:
         batch_ax.text(0.5, 0.5, "No nonempty batches with verbose importer timings",
                       ha="center", wrap=True, transform=batch_ax.transAxes)
-    batch_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+    batch_ax.set(title="MongoDB → PostgreSQL", ylabel="Batch duration (s)")
+    write_ax.set_xlabel("Importer batch (labels show source counts)")
+    write_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
 
     output = directory / "ingestion-timings.pdf"
     figure.savefig(output)
