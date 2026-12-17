@@ -510,9 +510,12 @@ print(rows[0][0])
 
     def cleanup(self):
         """Run the scoped database cleanup only after saving the report and manifest."""
-        require(self.summary["status"] == "completed" and self.summary["report_status"] == "generated" and
-                self.summary.get("alerts_acknowledged") == self.args.alerts,
-                "Cleanup requires a completed run, timing report, and complete acknowledgement manifest.")
+        require(self.summary["status"] == "completed", "Cleanup requires a completed ingestion run.")
+        require(self.summary.get("alerts_acknowledged") == self.args.alerts,
+                "Cleanup requires a complete acknowledgement manifest.")
+        report = self.directory / "ingestion-timings.pdf"
+        require(self.summary["report_status"] in {"generated", "partial"} and report.is_file() and
+                report.stat().st_size > 0, "Cleanup requires a saved timing report.")
         namespace = self.resource("namespace", self.args.namespace)["metadata"]
         require(namespace["uid"] == self.cleanup_namespace_uid and
                 namespace.get("labels", {}).get("fastdb-benchmark-cleanup") == "enabled",
