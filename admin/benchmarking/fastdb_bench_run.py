@@ -1,5 +1,6 @@
 """Run LASS and collect the logs used to measure FASTDB ingestion."""
 
+import configparser
 import datetime as dt
 import fcntl
 import json
@@ -454,30 +455,52 @@ print(rows[0][0])
 
     def run_query_benchmark(self):
         """Time FASTDB client requests on the imported data before cleanup."""
-        username = os.getenv("FASTDB_BENCH_USERNAME")
-        password = os.getenv("FASTDB_BENCH_PASSWORD")
-        if not username and not password:
-            self.save_query_benchmark({"status": "skipped", "error": "FASTDB API credentials were not set."})
-            return
         try:
-            require(username and password, "Set both FASTDB_BENCH_USERNAME and FASTDB_BENCH_PASSWORD.")
+            credentials = self.query_credentials()
+            if credentials is None:
+                self.save_query_benchmark({"status": "skipped", "error": "No FASTDB API credentials were found."})
+                return
             require(self.query_processing_version and self.query_broker,
                     "The query benchmark needs the importer's processing version and the LASS broker name.")
             worker = Path(__file__).with_name("fastdb_bench_queries.py").read_text(encoding="utf-8")
             result = subprocess.run(
                 [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", worker,
                  self.query_processing_version, self.query_broker],
-                input=json.dumps({"username": username, "password": password}),
+                input=json.dumps(credentials),
                 check=True, capture_output=True, text=True, timeout=self.remaining(),
             )
             results = json.loads(result.stdout)
-        except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError) as error:
+        except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError, configparser.Error) as error:
             detail = getattr(error, "stderr", None) or str(error)
             if isinstance(detail, bytes):
                 detail = detail.decode(errors="replace")
             results = {"status": "failed", "error": detail.strip()}
             print(f"fastdb-bench: query benchmark failed: {detail.strip()}", file=sys.stderr)
         self.save_query_benchmark(results)
+
+    def query_credentials(self):
+        """Use explicit credentials first, then the saved profile for local Kind."""
+        username = os.getenv("FASTDB_BENCH_USERNAME")
+        password = os.getenv("FASTDB_BENCH_PASSWORD")
+        if username or password:
+            require(username and password, "Set both FASTDB_BENCH_USERNAME and FASTDB_BENCH_PASSWORD.")
+            return {"username": username, "password": password}
+        if (self.args.context, self.args.namespace) != ("kind-fastdb-local", "fastdb-local"):
+            return None
+
+        path = Path.home() / ".fastdb.ini"
+        if not path.is_file():
+            return None
+        require(path.stat().st_mode & 0o077 == 0, "Remove group and other permissions from ~/.fastdb.ini.")
+        config = configparser.ConfigParser(interpolation=None)
+        with path.open(encoding="utf-8") as stream:
+            config.read_file(stream)
+        if not config.has_section("local-kind-cronjob"):
+            return None
+        profile = config["local-kind-cronjob"]
+        require(profile.get("username") and profile.get("password"),
+                "The local-kind-cronjob profile needs a username and password.")
+        return {"username": profile["username"], "password": profile["password"]}
 
     def save_query_benchmark(self, results):
         """Keep query results with the run so the report can be regenerated."""

@@ -288,7 +288,7 @@ def plot_run(directory, collection, alert_count=None):
                        f"{cone['seconds']:.4g} s  ·  {cone['rows']:,} returned\n\n"
                        f"Topic: {topic['name']}\n{topic['seconds']:.4g} s  ·  {topic['rows']:,} returned")
         elif queries["status"] == "skipped":
-            details = "Query benchmark skipped.\nFASTDB API credentials were not set."
+            details = "Query benchmark skipped.\nNo FASTDB API credentials were found."
         else:
             details = "Queries did not complete.\nSee summary.json for details."
         query_ax.text(0.05, 0.95, details, transform=query_ax.transAxes, va="top", linespacing=1.6)

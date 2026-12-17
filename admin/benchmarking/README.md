@@ -107,7 +107,7 @@ Open the run directory printed by the command:
 
 The dashed importer lines estimate time spent in logged write stages (inserts, updates, cutout storage, and commits) and the remaining time. The remaining time includes computation, reads, and work the log does not separate, such as copying reads into temporary tables.
 
-The query test runs before cleanup using the authenticated FASTDB Python client. It uses the importer's source processing version for the count, cone search, and topic endpoints. Counts are the records visible through that processing version. Timings cover the web API request and response decoding, excluding login, the count requests, and cone-center selection. Set `FASTDB_BENCH_USERNAME` and `FASTDB_BENCH_PASSWORD` to credentials for the development installation before running. If neither is set, the query benchmark is skipped and ingestion benchmarking still runs.
+The query test runs before cleanup using the authenticated FASTDB Python client. It uses the importer's source processing version for the count, cone search, and topic endpoints. Counts are the records visible through that processing version. Timings cover the web API request and response decoding, excluding login, the count requests, and cone-center selection. On `kind-fastdb-local` in the `fastdb-local` namespace, the benchmark automatically uses the `local-kind-cronjob` profile from `~/.fastdb.ini`. Keep that file private (`chmod 600 ~/.fastdb.ini`). To override the saved login or use another development installation, set both `FASTDB_BENCH_USERNAME` and `FASTDB_BENCH_PASSWORD`. If no credentials are found, ingestion benchmarking still runs and the report marks the API queries as skipped.
 
 ## Cleanup
 
