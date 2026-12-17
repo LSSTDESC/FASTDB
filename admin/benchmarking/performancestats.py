@@ -1,6 +1,7 @@
 """Parse FASTDB ingestion logs and plot benchmark timings."""
 
 import datetime as dt
+import json
 from pathlib import Path
 import re
 from typing import NamedTuple, Optional
@@ -148,11 +149,15 @@ def plot_run(directory, collection, alert_count=None):
             "report_reason": "No recognized broker or importer timing entries.",
         }
 
-    figure = Figure(figsize=(12, 8), layout="constrained")
+    query_path = directory / "query-benchmark.json"
+    queries = json.loads(query_path.read_text(encoding="utf-8")) if query_path.exists() else None
+    layout = [["broker", "store"], [[["rate", "duration"]], "batch"]]
+    if queries is not None:
+        for row in layout:
+            row.append("queries")
+    figure = Figure(figsize=(15 if queries is not None else 12, 8), layout="constrained")
     FigureCanvasAgg(figure)
-    panels = figure.subplot_mosaic(
-        [["broker", "store"], [[["rate", "duration"]], "batch"]],
-    )
+    panels = figure.subplot_mosaic(layout, width_ratios=[1, 1, 0.65] if queries is not None else None)
     broker_ax, store_ax = panels["broker"], panels["store"]
     rate_ax, duration_ax, batch_ax = panels["rate"], panels["duration"], panels["batch"]
     title = f"FASTDB ingestion timings · {directory.name}"
@@ -267,6 +272,26 @@ def plot_run(directory, collection, alert_count=None):
     batch_ax.set(title="MongoDB → PostgreSQL", ylabel="Batch duration (s)")
     write_ax.set_xlabel("Importer batch (labels show source counts)")
     write_ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+
+    if queries is not None:
+        query_ax = panels["queries"]
+        version = queries.get("processing_version")
+        query_ax.set_title("FASTDB API query benchmark" if version or queries["status"] != "completed"
+                           else "PostgreSQL query benchmark")
+        query_ax.set_axis_off()
+        if queries["status"] == "completed":
+            counts = "\n".join(f"{table}: {count:,}" for table, count in queries["table_rows"].items())
+            cone, topic = queries["cone"], queries["topic"]
+            heading = f"Visible rows in {version}" if version else "Table rows before cleanup"
+            details = (f"{heading}\n{counts}\n\n"
+                       f"Cone search ({cone['radius_arcmin']} arcmin)\n"
+                       f"{cone['seconds']:.4g} s  ·  {cone['rows']:,} returned\n\n"
+                       f"Topic: {topic['name']}\n{topic['seconds']:.4g} s  ·  {topic['rows']:,} returned")
+        elif queries["status"] == "skipped":
+            details = "Query benchmark skipped.\nFASTDB API credentials were not set."
+        else:
+            details = "Queries did not complete.\nSee summary.json for details."
+        query_ax.text(0.05, 0.95, details, transform=query_ax.transAxes, va="top", linespacing=1.6)
 
     output = directory / "ingestion-timings.pdf"
     figure.savefig(output)

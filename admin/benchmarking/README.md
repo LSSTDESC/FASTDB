@@ -97,6 +97,8 @@ The CLI restores the original schedule when it exits and cancels its active job 
 
 Open the run directory printed by the command:
 
+- `query-benchmark.json` records processing-version-aware counts for `root_diaobject`, `diasource`, and `diaforcedsource`, plus the duration and returned row count for two queries. The cone search selects root objects within 1 arcminute of a point taken from the database. The topic query fetches detections for the configured LASS broker and `lass-topic` in that processing version, including earlier runs still visible in it. The report shows these results in a separate column.
+
 - `summary.json` gives the run status, counts, timing totals, and any error.
 - `ingestion-timings.pdf` shows broker timings, actual import times for nonempty LASS batches, and estimated capacity for a 10-hour observing night. It also shows the estimated hours needed to process 7 million alerts against that 10-hour window. Both estimates divide the timed broker alert count by measured broker and importer work. They add the stages as if they ran in sequence, exclude time waiting for the scheduled importer, and use overall importer timings across all configured collections. Detailed batch timings require the importer to run with `-v` and emit batch counts. The importer image must include the timing code.
 - `alert-manifest.jsonl` lists the source and object IDs and Kafka location for each accepted message. Kafka acceptance confirms publishing. The normal run checks MongoDB store logs and a later successful importer job. It does not look up each source in PostgreSQL.
@@ -104,6 +106,8 @@ Open the run directory printed by the command:
 - `lass.log`, `brokerconsumer.log`, `brokerconsumer-counts.log`, and `source-importer/` contain the logs used to diagnose a run. A failed run can still have logs and a partial report.
 
 The dashed importer lines estimate time spent in logged write stages (inserts, updates, cutout storage, and commits) and the remaining time. The remaining time includes computation, reads, and work the log does not separate, such as copying reads into temporary tables.
+
+The query test runs before cleanup using the authenticated FASTDB Python client. It uses the importer's source processing version for the count, cone search, and topic endpoints. Counts are the records visible through that processing version. Timings cover the web API request and response decoding, excluding login, the count requests, and cone-center selection. Set `FASTDB_BENCH_USERNAME` and `FASTDB_BENCH_PASSWORD` to credentials for the development installation before running. If neither is set, the query benchmark is skipped and ingestion benchmarking still runs.
 
 ## Cleanup
 

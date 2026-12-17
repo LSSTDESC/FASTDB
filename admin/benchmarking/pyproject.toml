@@ -14,4 +14,4 @@ dependencies = ["PyYAML>=6", "matplotlib>=3.6", "numpy>=1.19"]
 fastdb-bench = "fastdb_bench:main"
 
 [tool.setuptools]
-py-modules = ["fastdb_bench", "fastdb_bench_run", "fastdb_bench_publish", "fastdb_bench_cleanup", "performancestats"]
+py-modules = ["fastdb_bench", "fastdb_bench_run", "fastdb_bench_publish", "fastdb_bench_cleanup", "fastdb_bench_queries", "performancestats"]

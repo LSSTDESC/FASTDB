@@ -132,6 +132,8 @@ def main(argv=None):
     except OSError as error:
         print(f"fastdb-bench: {error}", file=sys.stderr)
         return 1
+    if exit_code == 0 and benchmark.summary.get("query_benchmark", {}).get("status") == "failed":
+        return 1
     if exit_code == 0:
         print(f"Ingestion observed. Logs, plots, and summary saved in {directory}.")
     return exit_code

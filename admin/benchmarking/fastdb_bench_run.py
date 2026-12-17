@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import UUID
@@ -128,6 +129,8 @@ class Benchmark:
         collections = command[command.index("-c") + 1:command.index("-o")]
         require(collection in collections,
                 "The source-importer CronJob must import the LASS collection.")
+        self.query_processing_version = command[command.index("-s") + 1] if "-s" in command else None
+        self.query_broker = broker.get("brokername_for_alerts")
         if self.args.controlled_imports:
             require(collections == [collection] and "-s" in command and "-o" in command and
                     command.index("-s") + 1 < len(command) and command.index("-o") + 1 < len(command) and
@@ -447,6 +450,40 @@ print(rows[0][0])
                 self.summary["producer_command"] = lass
                 self.ingest(lass)
             self.summary["status"] = "completed"
+            self.run_query_benchmark()
+
+    def run_query_benchmark(self):
+        """Time FASTDB client requests on the imported data before cleanup."""
+        username = os.getenv("FASTDB_BENCH_USERNAME")
+        password = os.getenv("FASTDB_BENCH_PASSWORD")
+        if not username and not password:
+            self.save_query_benchmark({"status": "skipped", "error": "FASTDB API credentials were not set."})
+            return
+        try:
+            require(username and password, "Set both FASTDB_BENCH_USERNAME and FASTDB_BENCH_PASSWORD.")
+            require(self.query_processing_version and self.query_broker,
+                    "The query benchmark needs the importer's processing version and the LASS broker name.")
+            worker = Path(__file__).with_name("fastdb_bench_queries.py").read_text(encoding="utf-8")
+            result = subprocess.run(
+                [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", worker,
+                 self.query_processing_version, self.query_broker],
+                input=json.dumps({"username": username, "password": password}),
+                check=True, capture_output=True, text=True, timeout=self.remaining(),
+            )
+            results = json.loads(result.stdout)
+        except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError) as error:
+            detail = getattr(error, "stderr", None) or str(error)
+            if isinstance(detail, bytes):
+                detail = detail.decode(errors="replace")
+            results = {"status": "failed", "error": detail.strip()}
+            print(f"fastdb-bench: query benchmark failed: {detail.strip()}", file=sys.stderr)
+        self.save_query_benchmark(results)
+
+    def save_query_benchmark(self, results):
+        """Keep query results with the run so the report can be regenerated."""
+        self.summary["query_benchmark"] = results
+        (self.directory / "query-benchmark.json").write_text(
+            json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
     def cleanup(self):
         """Run the scoped database cleanup only after saving the report and manifest."""
