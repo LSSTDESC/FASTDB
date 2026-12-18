@@ -91,6 +91,8 @@ def main(argv=None):
     parser.add_argument("--timeout", type=positive_int, default=1200, help="benchmark timeout in seconds")
     parser.add_argument("--output-dir", type=Path, default=Path("benchmark-results"), help="parent directory for run results")
     parser.add_argument("--run-name", help="name for the run directory and report title (default: generated)")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="show source importer job progress")
     args = parser.parse_args(argv)
     if args.batch_size is not None and args.batch_size > args.alerts:
         parser.error("--batch-size must be at most --alerts")

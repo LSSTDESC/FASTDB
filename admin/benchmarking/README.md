@@ -73,6 +73,7 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 | `--alerts` | Required number of alerts. Must be positive. |
 | `--batch-size` | Optional number of alerts LASS generates before each send. Must be between 1 and `--alerts`. If omitted, LASS generates the whole run before sending. |
 | `--controlled-imports` | Pause scheduled imports and run one importer job per publish batch. Requires `--batch-size`. |
+| `-v`, `--verbose` | Show each source importer job’s progress in the terminal, including its elapsed Kubernetes job time when available. |
 | `--context` | Cluster and account. Defaults to the context literally named `default`. |
 | `--namespace` | Required FASTDB namespace. |
 | `--timeout` | Time allowed for setup, publishing, and observing ingestion, in seconds. Defaults to 1,200 (20 minutes). Allow time for an importer job to start after MongoDB receives the last batch. |

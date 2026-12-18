@@ -53,6 +53,7 @@ class Benchmark:
         self.args = args
         self.directory = directory
         self.start = time.monotonic()
+        self.importer_states = {}
         self.kubectl = ["kubectl", "--context", args.context, "--namespace", args.namespace]
         self.summary = {
             "status": "failed",
@@ -198,6 +199,28 @@ class Benchmark:
                 if any(owner["kind"] == "CronJob" and owner["name"] == "source-importer"
                        for owner in job["metadata"].get("ownerReferences", []))}
 
+    def report_importer(self, name, status):
+        """Print each observed job state once, with elapsed time on success."""
+        if not self.args.verbose:
+            return
+        if any(c["type"] == "Failed" and c["status"] == "True"
+               for c in status.get("conditions", [])):
+            state = "failed"
+        elif status.get("completionTime"):
+            state = "completed"
+        elif status.get("startTime"):
+            state = "started"
+        else:
+            state = "pending"
+        if self.importer_states.get(name) == state:
+            return
+        self.importer_states[name] = state
+        if state == "completed" and status.get("startTime"):
+            start = dt.datetime.fromisoformat(status["startTime"].replace("Z", "+00:00"))
+            end = dt.datetime.fromisoformat(status["completionTime"].replace("Z", "+00:00"))
+            state += f" in {(end - start).total_seconds():g} s (Kubernetes job time)"
+        print(f"Source importer job {name}: {state}", flush=True)
+
     def save_importer_logs(self, jobs, saved):
         """Refresh active pod logs and retain the latest previous container logs."""
         pods = self.resource("pods")["items"]
@@ -271,6 +294,8 @@ class Benchmark:
                             self.summary["producer_exit_code"] = exit_code
                         count = self.capture_consumer(inode, offset)
                         jobs = self.importer_jobs()
+                        for name in jobs.keys() - baseline_jobs:
+                            self.report_importer(name, jobs[name].get("status", {}))
                         self.save_importer_logs(jobs.keys() - baseline_jobs, saved)
                         self.summary["consumer_messages_stored"] = count
                         require(exit_code in (None, 0), f"LASS exited with status {exit_code}. See lass.log.")
@@ -367,6 +392,8 @@ class Benchmark:
                     job_run_name = self.directory.name.replace("_", "-")
                     active_job = f"source-importer-{job_run_name}-{index}"
                     self.kube("create", "job", active_job, "--from=cronjob/source-importer")
+                    if self.args.verbose:
+                        print(f"Source importer job {active_job}: submitted for {size:,} alerts", flush=True)
                     status = self.wait_for_controlled_job(active_job, saved)
                     job = active_job
                     active_job = None
@@ -395,6 +422,7 @@ class Benchmark:
         """Collect the job's logs and return only after Kubernetes reports success."""
         while True:
             status = self.resource("job", name).get("status", {})
+            self.report_importer(name, status)
             self.save_importer_logs({name}, saved)
             require(not any(c["type"] == "Failed" and c["status"] == "True"
                             for c in status.get("conditions", [])), f"Importer job {name} failed.")
