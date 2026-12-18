@@ -42,4 +42,5 @@ def benchmark_queries(client, processing_version, broker):
 if __name__ == "__main__":
     credentials = json.load(sys.stdin)
     client = FASTDBClient("http://webap:8080/", **credentials, retries=0, info=False)
-    print(json.dumps(benchmark_queries(client, *sys.argv[1:])))
+    if sys.argv[1:] != ["--check-login"]:
+        print(json.dumps(benchmark_queries(client, *sys.argv[1:])))

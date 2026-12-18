@@ -469,6 +469,7 @@ print(rows[0][0])
             except BlockingIOError:
                 raise BenchmarkError("Another benchmark on this host is using LASS.") from None
             self.preflight()
+            credentials = self.check_query_login()
             manifest = self.directory / "alert-manifest.jsonl"
             before = self.sample_database_storage()
             try:
@@ -483,7 +484,8 @@ print(rows[0][0])
             finally:
                 self.save_disk_usage(before, self.sample_database_storage())
             self.summary["status"] = "completed"
-            self.run_query_benchmark()
+            if credentials is not None:
+                self.run_query_benchmark(credentials)
 
     def sample_database_storage(self, timeout=None):
         """Read filesystem free space at the data mount of each database container."""
@@ -550,29 +552,53 @@ print(rows[0][0])
         self.summary["disk_usage"] = usage
         (self.directory / "disk-usage.json").write_text(json.dumps(usage, indent=2) + "\n", encoding="utf-8")
 
-    def run_query_benchmark(self):
-        """Time FASTDB client requests on the imported data before cleanup."""
+    def check_query_login(self):
+        """Verify the query login before publishing and ask before skipping queries."""
         try:
             credentials = self.query_credentials()
-            if credentials is None:
-                self.save_query_benchmark({"status": "skipped", "error": "No FASTDB API credentials were found."})
-                return
+            require(credentials is not None, "No FASTDB API credentials were found.")
             require(self.query_processing_version and self.query_broker,
                     "The query benchmark needs the importer's processing version and the LASS broker name.")
-            worker = Path(__file__).with_name("fastdb_bench_queries.py").read_text(encoding="utf-8")
-            result = subprocess.run(
-                [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", worker,
-                 self.query_processing_version, self.query_broker],
-                input=json.dumps(credentials),
-                check=True, capture_output=True, text=True, timeout=self.remaining(),
-            )
-            results = json.loads(result.stdout)
+            self.run_query_worker(credentials, "--check-login", timeout=min(30, self.remaining()))
         except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError, configparser.Error) as error:
-            detail = getattr(error, "stderr", None) or str(error)
-            if isinstance(detail, bytes):
-                detail = detail.decode(errors="replace")
-            results = {"status": "failed", "error": detail.strip()}
-            print(f"fastdb-bench: query benchmark failed: {detail.strip()}", file=sys.stderr)
+            detail = self.query_error(error)
+            print(f"fastdb-bench: API query preflight failed: {detail}", file=sys.stderr)
+            try:
+                answer = input("Continue without API queries? [y/N] ").strip().lower()
+            except EOFError:
+                answer = ""
+            require(answer in {"y", "yes"}, "Benchmark stopped before publishing alerts.")
+            self.save_query_benchmark({"status": "skipped", "error": detail})
+            return None
+        print("FASTDB API login succeeded.", flush=True)
+        return credentials
+
+    def run_query_worker(self, credentials, *arguments, timeout):
+        """Run the API client in the shell pod and pass credentials over stdin."""
+        worker = Path(__file__).with_name("fastdb_bench_queries.py").read_text(encoding="utf-8")
+        return subprocess.run(
+            [*self.kubectl, "exec", "-i", "deployment/shell", "--", "/venv/bin/python", "-c", worker, *arguments],
+            input=json.dumps(credentials), check=True, capture_output=True, text=True, timeout=timeout,
+        ).stdout
+
+    @staticmethod
+    def query_error(error):
+        """Describe a query failure without including credentials."""
+        if isinstance(error, subprocess.TimeoutExpired):
+            return "The FASTDB API worker timed out."
+        return (getattr(error, "stderr", None) or str(error)).strip()
+
+    def run_query_benchmark(self, credentials):
+        """Time FASTDB client requests on the imported data before cleanup."""
+        try:
+            output = self.run_query_worker(
+                credentials, self.query_processing_version, self.query_broker, timeout=self.remaining(),
+            )
+            results = json.loads(output)
+        except (BenchmarkError, OSError, subprocess.SubprocessError, ValueError) as error:
+            detail = self.query_error(error)
+            results = {"status": "failed", "error": detail}
+            print(f"fastdb-bench: query benchmark failed: {detail}", file=sys.stderr)
         self.save_query_benchmark(results)
 
     def query_credentials(self):
