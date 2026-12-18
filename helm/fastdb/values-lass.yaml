@@ -2,7 +2,7 @@
 # Verify that local-path is backed by the VM disk before installing.
 
 global:
-  namespace: fastdb-arbutus
+  namespace: fastdb-arbutus-bench
   environment: dev
   imageRegistry: images.canfar.net/candiapl
   imageTag: manual-20261113-v2
