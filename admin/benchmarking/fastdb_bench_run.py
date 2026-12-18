@@ -70,18 +70,18 @@ class Benchmark:
         require(seconds > 0, "Benchmark timed out waiting for ingestion.")
         return seconds
 
-    def command(self, *args, check=True):
+    def command(self, *args, check=True, timeout=None):
         """Capture command output within the remaining run budget."""
         return subprocess.run(args, check=check, capture_output=True, text=True,
-                              errors="replace", timeout=min(30, self.remaining()))
+                              errors="replace", timeout=min(30, self.remaining()) if timeout is None else timeout)
 
-    def kube(self, *args, check=True):
+    def kube(self, *args, check=True, timeout=None):
         """Run kubectl against the context and namespace chosen for this run."""
-        return self.command(*self.kubectl, *args, check=check).stdout
+        return self.command(*self.kubectl, *args, check=check, timeout=timeout).stdout
 
-    def resource(self, *args):
+    def resource(self, *args, timeout=None):
         """Read a Kubernetes resource as a Python object."""
-        return json.loads(self.kube("get", *args, "-o", "json"))
+        return json.loads(self.kube("get", *args, "-o", "json", timeout=timeout))
 
     def preflight(self):
         """Check the namespace opt-in, ingestion configuration, and LASS prerequisites."""
@@ -442,16 +442,85 @@ print(rows[0][0])
                 raise BenchmarkError("Another benchmark on this host is using LASS.") from None
             self.preflight()
             manifest = self.directory / "alert-manifest.jsonl"
-            if self.args.controlled_imports:
-                self.ingest_controlled(manifest)
-            else:
-                lass = [*self.lass_command, str(self.args.alerts), str(manifest)]
-                if self.args.batch_size is not None:
-                    lass.extend(["-b", str(self.args.batch_size)])
-                self.summary["producer_command"] = lass
-                self.ingest(lass)
+            before = self.sample_database_storage()
+            try:
+                if self.args.controlled_imports:
+                    self.ingest_controlled(manifest)
+                else:
+                    lass = [*self.lass_command, str(self.args.alerts), str(manifest)]
+                    if self.args.batch_size is not None:
+                        lass.extend(["-b", str(self.args.batch_size)])
+                    self.summary["producer_command"] = lass
+                    self.ingest(lass)
+            finally:
+                self.save_disk_usage(before, self.sample_database_storage())
             self.summary["status"] = "completed"
             self.run_query_benchmark()
+
+    def sample_database_storage(self, timeout=None):
+        """Read filesystem free space at the data mount of each database container."""
+        samples = {}
+        for database in ("postgres", "mongodb"):
+            try:
+                spec = self.resource("deployment", database, timeout=timeout)["spec"]["template"]["spec"]
+                container = next(c for c in spec["containers"] if c["name"] == database)
+                volume_name = f"{database}-data"
+                mount = next(m["mountPath"] for m in container["volumeMounts"] if m["name"] == volume_name)
+                claim = next(v["persistentVolumeClaim"]["claimName"] for v in spec["volumes"]
+                             if v["name"] == volume_name)
+                pvc = self.resource("pvc", claim, timeout=timeout)["spec"]
+                pv = pvc.get("volumeName")
+                require(pv, f"Database claim {claim} is not bound to a volume.")
+                output = self.kube("exec", f"deployment/{database}", "-c", database, "--",
+                                   "df", "-Pk", mount, timeout=timeout)
+                device, _, _, available, _, _ = output.splitlines()[-1].split(maxsplit=5)
+                samples[database] = {
+                    "claim": claim, "volume": pv, "storage_class": pvc.get("storageClassName"),
+                    "mount": mount, "device": device, "available_bytes": int(available) * 1024,
+                }
+            except (BenchmarkError, OSError, subprocess.SubprocessError, KeyError,
+                    StopIteration, IndexError, ValueError) as error:
+                detail = getattr(error, "stderr", None) or str(error) or "Database volume or mount not found."
+                samples[database] = {"error": detail.strip()}
+        return samples
+
+    def save_disk_usage(self, before, after):
+        """Report the net drop in available space on each unchanged filesystem."""
+        usage = {}
+        for database, first in before.items():
+            last = after[database]
+            delta = None
+            if "available_bytes" in first and "available_bytes" in last:
+                if all(first[key] == last[key] for key in ("volume", "device", "mount")):
+                    delta = first["available_bytes"] - last["available_bytes"]
+                    print(f"{database} disk ({first['mount']}, {first['device']}): "
+                          f"{first['available_bytes'] / 2**30:.2f} GiB free before, "
+                          f"{last['available_bytes'] / 2**30:.2f} GiB free after, "
+                          f"{delta / 2**20:+.2f} MiB used.", flush=True)
+                else:
+                    print(f"{database} disk: mounted filesystem changed during the run.", file=sys.stderr)
+            else:
+                print(f"{database} disk: {first.get('error') or last.get('error')}", file=sys.stderr)
+            usage[database] = {"before": first, "after": last, "used_bytes": delta}
+        usage["cleanup_enabled"] = self.args.cleanup
+        self.save_disk_usage_artifact(usage)
+
+    def sample_storage_after_cleanup(self):
+        """Update the disk results after successful cleanup, even near the run deadline."""
+        usage = self.summary.get("disk_usage")
+        if usage is None:
+            return
+        for database, sample in self.sample_database_storage(timeout=10).items():
+            usage[database]["after_cleanup"] = sample
+            available = sample.get("available_bytes")
+            if available is not None:
+                print(f"{database} disk: {available / 2**30:.2f} GiB free after cleanup.", flush=True)
+        self.save_disk_usage_artifact(usage)
+
+    def save_disk_usage_artifact(self, usage):
+        """Keep filesystem measurements in both the summary and the plot input."""
+        self.summary["disk_usage"] = usage
+        (self.directory / "disk-usage.json").write_text(json.dumps(usage, indent=2) + "\n", encoding="utf-8")
 
     def run_query_benchmark(self):
         """Time FASTDB client requests on the imported data before cleanup."""

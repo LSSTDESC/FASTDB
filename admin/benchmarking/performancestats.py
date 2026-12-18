@@ -151,13 +151,16 @@ def plot_run(directory, collection, alert_count=None):
 
     query_path = directory / "query-benchmark.json"
     queries = json.loads(query_path.read_text(encoding="utf-8")) if query_path.exists() else None
+    disk_path = directory / "disk-usage.json"
+    disk = json.loads(disk_path.read_text(encoding="utf-8")) if disk_path.exists() else None
     layout = [["broker", "store"], [[["rate", "duration"]], "batch"]]
-    if queries is not None:
-        for row in layout:
-            row.append("queries")
-    figure = Figure(figsize=(15 if queries is not None else 12, 8), layout="constrained")
+    side_panels = bool(queries is not None or disk is not None)
+    if side_panels:
+        layout[0].append("queries" if queries is not None else "disk")
+        layout[1].append("disk" if disk is not None else "queries")
+    figure = Figure(figsize=(15 if side_panels else 12, 8), layout="constrained")
     FigureCanvasAgg(figure)
-    panels = figure.subplot_mosaic(layout, width_ratios=[1, 1, 0.65] if queries is not None else None)
+    panels = figure.subplot_mosaic(layout, width_ratios=[1, 1, 0.65] if side_panels else None)
     broker_ax, store_ax = panels["broker"], panels["store"]
     rate_ax, duration_ax, batch_ax = panels["rate"], panels["duration"], panels["batch"]
     title = f"FASTDB ingestion timings · {directory.name}"
@@ -292,6 +295,30 @@ def plot_run(directory, collection, alert_count=None):
         else:
             details = "Queries did not complete.\nSee summary.json for details."
         query_ax.text(0.05, 0.95, details, transform=query_ax.transAxes, va="top", linespacing=1.6)
+
+    if disk is not None:
+        disk_ax = panels["disk"]
+        disk_ax.set_title("Database filesystems", loc="left")
+        disk_ax.set_axis_off()
+        lines = []
+        for database in ("postgres", "mongodb"):
+            record = disk[database]
+            first, last = record["before"], record["after"]
+            lines.append("PostgreSQL" if database == "postgres" else "MongoDB")
+            for label, value, unit in (("Free before", first.get("available_bytes"), "GiB"),
+                                       ("Free after ingestion", last.get("available_bytes"), "GiB"),
+                                       ("Net used", record["used_bytes"], "MiB")):
+                scale = 2**30 if unit == "GiB" else 2**20
+                lines.append(f"{label}: {value / scale:.2f} {unit}" if value is not None else f"{label}: n/a")
+            if "after_cleanup" in record:
+                available = record["after_cleanup"].get("available_bytes")
+                lines.append(f"Free after cleanup: {available / 2**30:.2f} GiB"
+                             if available is not None else "Free after cleanup: n/a")
+            lines.append("")
+        if disk.get("cleanup_enabled") is False:
+            lines.append("No cleanup")
+        lines.append("Shared disks may repeat")
+        disk_ax.text(0.05, 0.95, "\n".join(lines), transform=disk_ax.transAxes, va="top", linespacing=1.4)
 
     output = directory / "ingestion-timings.pdf"
     figure.savefig(output)

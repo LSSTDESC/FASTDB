@@ -46,7 +46,11 @@ def run_and_report(benchmark):
         print(f"fastdb-bench: {detail}", file=sys.stderr)
         exit_code = 1
 
-    # A failure during ingestion can still leave enough logs for a useful report.
+    return report_run(benchmark, exit_code)
+
+
+def report_run(benchmark, exit_code=0):
+    """Plot any captured logs and measurements, including partial results."""
     if not (benchmark.directory / "source-importer").exists():
         return exit_code
     try:
@@ -127,6 +131,9 @@ def main(argv=None):
                 benchmark.summary.update(cleanup_status="failed", cleanup_error=detail)
                 print(f"fastdb-bench: cleanup failed: {detail}", file=sys.stderr)
                 exit_code = 1
+            else:
+                benchmark.sample_storage_after_cleanup()
+                exit_code = report_run(benchmark)
             finally:
                 benchmark.save_summary()
     except OSError as error:
