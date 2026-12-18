@@ -36,9 +36,9 @@ mongodb:
 
 webap:
   enabled: true
-  # MMP strips this prefix before forwarding requests to the webapp.
-  basePath: /launch/fastdb
-  cookieSecure: true
+  # The benchmark client connects directly to the web app over HTTP.
+  basePath: /
+  cookieSecure: false
   externalAccess:
     enabled: true
     type: NodePort
