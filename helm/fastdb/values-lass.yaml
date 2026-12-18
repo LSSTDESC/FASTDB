@@ -83,5 +83,6 @@ ingestion:
     name: lass-bench
   sourceImporter:
     schedule: "* * * * *"
+    verbose: true
     collections:
       - "fastdb_lass_test"

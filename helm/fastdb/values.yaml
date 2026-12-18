@@ -278,6 +278,7 @@ ingestion:
     # A CronJob is used because SourceImporter persists its last successful
     # import time in PostgreSQL, so each run imports only newly received data.
     schedule: "0 * * * *"
+    verbose: false
     startingDeadlineSeconds: 30
     successfulJobsHistoryLimit: 1
     failedJobsHistoryLimit: 3

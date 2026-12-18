@@ -182,7 +182,7 @@ spec:
                 -o {{ .Values.ingestion.processingVersion.name | quote }} \
                 -p {{ .Values.ingestion.processingVersion.name | quote }} \
                 -s {{ .Values.ingestion.processingVersion.name | quote }} \
-                -f {{ .Values.ingestion.processingVersion.name | quote }}
+                -f {{ .Values.ingestion.processingVersion.name | quote }}{{ if .Values.ingestion.sourceImporter.verbose }} -v{{ end }}
               /venv/bin/python -c 'import ltcv; ltcv.create_object_stats_materialized_view({{ .Values.ingestion.processingVersion.name | quote }})'
             envFrom:
             - configMapRef:
