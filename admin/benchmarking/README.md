@@ -73,6 +73,7 @@ fastdb-bench --alerts 100000 --batch-size 10000 \
 | `--alerts` | Required number of alerts. Must be positive. |
 | `--batch-size` | Optional number of alerts LASS generates before each send. Must be between 1 and `--alerts`. If omitted, LASS generates the whole run before sending. |
 | `--controlled-imports` | Pause scheduled imports and run one importer job per publish batch. Requires `--batch-size`. |
+| `--trim-kafka` | Delete consumed records from the dedicated LASS Kafka topic after each verified importer batch. Requires `--controlled-imports`. Off by default. |
 | `-v`, `--verbose` | Show each source importer job’s progress in the terminal, including its elapsed Kubernetes job time when available. |
 | `--context` | Cluster and account. Defaults to the context literally named `default`. |
 | `--namespace` | Required FASTDB namespace. |
@@ -89,6 +90,17 @@ Run 100,000 alerts as ten 10,000-source importer jobs:
 fastdb-bench --alerts 100000 --batch-size 10000 --controlled-imports \
   --context "$context" --namespace "$namespace" --timeout 43200
 ```
+
+Use `--trim-kafka` only when every consumer can discard replay history for
+`lass-topic`. It works with the standard single-node brokerconsumer and a
+single-partition topic on the local `lassbroker` container. The active FASTDB
+consumer group must be caught up before the run. After each batch, the tool
+verifies the alert IDs in PostgreSQL, checks the batch's Kafka offsets, and waits
+for FASTDB to commit through the batch. It then deletes the topic prefix up to
+that boundary, including any older records. This affects all consumer groups.
+The summary records the confirmed boundary for each trimmed batch. Kafka frees
+space when it removes log segments, so disk usage can lag behind the trim.
+This option is separate from database cleanup.
 
 Start with a drained Kafka queue and no pending imports in MongoDB. The CLI pauses the regular schedule, waits for any active scheduled job, and starts one job after each batch reaches MongoDB. It verifies the job's source count and checks the exact source IDs in PostgreSQL before sending the next batch. This mode requires a verbose LASS-only importer with no separate import-window splitting, and permission to patch the schedule, create and delete jobs, and run commands in the FASTDB shell pod. Use it only on your development installation. If that namespace has not opted in to cleanup, add `--no-cleanup`.
 

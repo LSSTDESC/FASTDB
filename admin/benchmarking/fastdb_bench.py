@@ -84,6 +84,8 @@ def main(argv=None):
     parser.add_argument("--batch-size", type=positive_int, help="number of alerts LASS generates before each publish")
     parser.add_argument("--controlled-imports", action="store_true",
                         help="run and verify one importer job per publish batch before sending the next batch")
+    parser.add_argument("--trim-kafka", action="store_true",
+                        help="delete consumed LASS topic records after each verified controlled import")
     parser.add_argument("--cleanup", action=argparse.BooleanOptionalAction, default=True,
                         help="delete this run's ingested alerts from an approved Kubernetes installation")
     parser.add_argument("--context", default="default", help="Kubernetes context for the FASTDB installation")
@@ -98,6 +100,8 @@ def main(argv=None):
         parser.error("--batch-size must be at most --alerts")
     if args.controlled_imports and args.batch_size is None:
         parser.error("--controlled-imports requires --batch-size")
+    if args.trim_kafka and not args.controlled_imports:
+        parser.error("--trim-kafka requires --controlled-imports")
     if args.run_name is not None and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?", args.run_name):
         parser.error("--run-name must be 1–40 lowercase letters, digits, or hyphens and start and end with a letter or digit")
     if args.controlled_imports and args.run_name is not None:

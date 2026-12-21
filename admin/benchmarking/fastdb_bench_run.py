@@ -176,6 +176,21 @@ class Benchmark:
         self.consumer = pods[0]["metadata"]["name"]
 
         self.command("docker", "info", "--format", "{{.ServerVersion}}")
+        if self.args.trim_kafka:
+            require(set(config["brokers"]) == {"lass"}, "--trim-kafka requires a LASS-only broker.")
+            consumer = next(c for c in pods[0]["spec"]["containers"] if c["name"] == "brokerconsumer")
+            consumer_args = consumer.get("command", []) + consumer.get("args", [])
+            require(consumer_args == ["/venv/bin/python", "/fastdb/services/brokerconsumer.py",
+                                     "/config/brokerconsumer.yaml"],
+                    "--trim-kafka requires the standard single-node brokerconsumer command.")
+            group = broker.get("groupid", "").replace("{barf}", "abcdef").replace("{barf2}", "abcdef")
+            require(re.fullmatch(r"[\w.-]+", group), "Invalid LASS Kafka consumer group.")
+            self.kafka_group = group
+            self.kafka_trim_offset = self.kafka_end_offset()
+            require(self.kafka_committed_offset() == self.kafka_trim_offset,
+                    "--trim-kafka requires the active FASTDB consumer to be caught up before the run.")
+            self.command("docker", "exec", "lassbroker", "test", "-x",
+                         "/opt/kafka/bin/kafka-delete-records.sh")
         lass = shutil.which("lass")
         require(lass, "The LASS executable must be on PATH.")
         # Use LASS's environment even when fastdb-bench itself is installed via pipx.
@@ -322,6 +337,59 @@ class Benchmark:
                         except ProcessLookupError:
                             pass
 
+    def kafka_end_offset(self):
+        """Read the log end and require the standard single-partition LASS topic."""
+        output = self.command("docker", "exec", "lassbroker", "/opt/kafka/bin/kafka-get-offsets.sh",
+                              "--bootstrap-server", "localhost:9092", "--topic", "lass-topic").stdout
+        match = re.fullmatch(r"lass-topic:0:(\d+)", output.strip())
+        require(match, "--trim-kafka requires lass-topic to have exactly one partition (0).")
+        return int(match[1])
+
+    def kafka_committed_offset(self):
+        """Read the active FASTDB group's committed offset for the LASS partition."""
+        output = self.command("docker", "exec", "lassbroker", "/opt/kafka/bin/kafka-consumer-groups.sh",
+                              "--bootstrap-server", "localhost:9092", "--describe",
+                              "--group", self.kafka_group).stdout
+        rows = [line.split() for line in output.splitlines()]
+        rows = [row for row in rows if row[:3] == [self.kafka_group, "lass-topic", "0"]]
+        require(len(rows) == 1 and len(rows[0]) >= 9 and rows[0][3].isdigit() and rows[0][6] != "-",
+                "Could not verify the active FASTDB consumer and its committed LASS offset.")
+        return int(rows[0][3])
+
+    def trim_verified_batch(self, batch):
+        """Delete the Kafka prefix only after the verified batch has been committed."""
+        start = self.kafka_trim_offset
+        end = start + len(batch)
+        require(all(entry["topic"] == "lass-topic" and entry["partition"] == 0 for entry in batch)
+                and sorted(entry["offset"] for entry in batch) == list(range(start, end))
+                and self.kafka_end_offset() == end,
+                "Kafka offsets do not match the verified batch. No trim requested for this batch.")
+        deadline = time.monotonic() + 60
+        while True:
+            committed = self.kafka_committed_offset()
+            if committed == end:
+                break
+            require(committed < end and time.monotonic() < deadline,
+                    "FASTDB did not commit the verified batch boundary. No trim requested for this batch.")
+            time.sleep(min(2, self.remaining()))
+
+        request = {"partitions": [{"topic": "lass-topic", "partition": 0, "offset": end}], "version": 1}
+        # The Kafka CLI needs a file inside the broker container.
+        result = subprocess.run(
+            ["docker", "exec", "-i", "lassbroker", "sh", "-ec",
+             'file=$(mktemp); trap \'rm -f "$file"\' EXIT; cat > "$file"; '
+             '/opt/kafka/bin/kafka-delete-records.sh --bootstrap-server localhost:9092 --offset-json-file "$file"'],
+            input=json.dumps(request), check=True, capture_output=True, text=True,
+            timeout=min(30, self.remaining()),
+        )
+        require(re.search(rf"^partition: lass-topic-0\s+low_watermark: {end}\s*$",
+                          result.stdout, re.MULTILINE),
+                f"Kafka did not confirm trimming before offset {end}: {result.stdout.strip()}")
+        self.kafka_trim_offset = end
+        if self.args.verbose:
+            print(f"Kafka: trimmed lass-topic partition 0 before offset {end}.", flush=True)
+        return end
+
     def ingest_controlled(self, manifest):
         """Pause the CronJob, then publish and import one batch at a time."""
         (self.directory / "source-importer").mkdir()
@@ -377,7 +445,8 @@ class Benchmark:
                     self.summary["producer_seconds"] += round(time.monotonic() - started, 3)
                     self.summary["producer_exit_code"] = result.returncode
                     require(result.returncode == 0, "LASS publishing failed. See lass.log.")
-                    ids = [json.loads(line)["diasourceid"] for line in entries]
+                    batch = [json.loads(line) for line in entries]
+                    ids = [entry["diasourceid"] for entry in batch]
                     require(len(ids) == len(set(ids)) == size, "Batch manifest does not match the published count.")
                     while True:
                         count = self.capture_consumer(inode, offset)
@@ -398,7 +467,10 @@ class Benchmark:
                     job = active_job
                     active_job = None
                     self.verify_controlled_batch(job, ids)
-                    self.summary["controlled_imports"].append({"job": job, "sources": size})
+                    batch_summary = {"job": job, "sources": size}
+                    self.summary["controlled_imports"].append(batch_summary)
+                    if self.args.trim_kafka:
+                        batch_summary["kafka_trimmed_before_offset"] = self.trim_verified_batch(batch)
                     self.summary.update(importer_job=job, importer_job_started_at=status.get("startTime"),
                                         importer_job_completed_at=status["completionTime"])
             self.save_created_roots(manifest, baseline_roots)
